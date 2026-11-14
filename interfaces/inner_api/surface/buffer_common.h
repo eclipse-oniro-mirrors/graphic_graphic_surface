@@ -235,7 +235,7 @@ typedef struct OH_NativeBuffer_StaticMetadata {
 
 /**
  * @brief Describes a rectangle with int32_t coordinates and dimensions.
- *          
+ *       
  * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
  * @since 26.1.0
  */
