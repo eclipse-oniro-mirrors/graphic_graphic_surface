@@ -27,6 +27,7 @@
 #include "ipc_inner_object.h"
 #include "buffer_utils.h"
 #include "v2_4/cm_color_space.h"
+#include "external_window.h"
 
 
 #define DMA_BUF_SET_LEAK_TYPE _IOW(DMA_BUF_BASE, 5, const char *)
