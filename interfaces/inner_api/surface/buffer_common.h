@@ -234,6 +234,35 @@ typedef struct OH_NativeBuffer_StaticMetadata {
 } OH_NativeBuffer_StaticMetadata;
 
 /**
+ * @brief Describes a rectangle with int32_t coordinates and dimensions.
+ *          
+ * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
+ * @since 26.1.0
+ */
+typedef struct OH_NativeBuffer_ScreenInfoRect {
+    /**
+     * @brief x offset in pixels
+     * @since 26.1.0
+     */
+    int32_t x;
+    /**
+     * @brief y offset in pixels
+     * @since 26.1.0
+     */
+    int32_t y;
+    /**
+     * @brief width in pixels
+     * @since 26.1.0
+     */
+    int32_t w;
+    /**
+     * @brief height in pixels
+     * @since 26.1.0
+     */
+    int32_t h;
+} OH_NativeBuffer_ScreenInfoRect;
+
+/**
  * @brief Indicates the descriptive information of a native buffer,
  *  such as HDR metadata, ROI metadata, etc.
  *

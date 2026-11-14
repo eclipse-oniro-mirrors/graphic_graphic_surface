@@ -27,7 +27,6 @@
 #include "ipc_inner_object.h"
 #include "buffer_utils.h"
 #include "v2_4/cm_color_space.h"
-#include "external_window.h"
 
 
 #define DMA_BUF_SET_LEAK_TYPE _IOW(DMA_BUF_BASE, 5, const char *)
@@ -568,8 +567,8 @@ int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr,
 }
 
 int32_t OH_NativeBuffer_GetScreenInfoFromNativeWindowBuffer(OHNativeWindowBuffer *nwbuffer,
-    OH_NativeWindow_ScreenInfoRect *currentFrameRect,
-    OH_NativeWindow_ScreenInfoRect *originalRect, float *angle)
+    OH_NativeBuffer_ScreenInfoRect *currentFrameRect,
+    OH_NativeBuffer_ScreenInfoRect *originalRect, float *angle)
 {
     if (nwbuffer == nullptr || currentFrameRect == nullptr ||
         originalRect == nullptr || angle == nullptr) {

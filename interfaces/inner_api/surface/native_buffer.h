@@ -420,14 +420,13 @@ int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr,
  * @param originalRect Indicates the original-in-screen rect stamped at flush time.
  * @param angle Indicates the free-form rotation angle in degrees.
  * @return {@link NATIVE_ERROR_OK} 0 - Success.
- *     {@link NATIVE_ERROR_INVALID_ARGUMENTS} 40001000 - buffer, currentFrameRect,
- *         originalRect or angle is NULL, or buffer is not a valid
- *         <b>OHNativeWindowBuffer</b>.
+ * {@link NATIVE_ERROR_INVALID_ARGUMENTS} 40001000 - buffer, currentFrameRect,
+ * originalRect or angle is NULL, or buffer is not a valid <b>OHNativeWindowBuffer</b>.
  * @since 26.1.0
  */
 int32_t OH_NativeBuffer_GetScreenInfoFromNativeWindowBuffer(OHNativeWindowBuffer *nwbuffer,
-    OH_NativeWindow_ScreenInfoRect *currentFrameRect,
-    OH_NativeWindow_ScreenInfoRect *originalRect,
+    OH_NativeBuffer_ScreenInfoRect *currentFrameRect,
+    OH_NativeBuffer_ScreenInfoRect *originalRect,
     float *angle);
 
 #ifdef __cplusplus
