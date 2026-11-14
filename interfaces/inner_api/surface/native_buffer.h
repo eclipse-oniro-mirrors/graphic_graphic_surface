@@ -408,6 +408,28 @@ int32_t OH_NativeBuffer_IsSupported(OH_NativeBuffer_Config config, bool* isSuppo
  * @version 1.0
  */
 int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr, OH_NativeBuffer_Config* config);
+
+/**
+ * @brief Get the per-frame screen info carried by the buffer wrapped in an <b>OHNativeWindowBuffer</b>.
+ *
+ * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
+ * @param nwbuffer Indicates the pointer to an <b>OHNativeWindowBuffer</b> instance
+ *                 acquired from the consumer (e.g. via
+ *                 <b>OH_NativeImage_AcquireNativeWindowBuffer</b>).
+ * @param currentFrameRect Indicates the current-frame rect stamped at flush time.
+ * @param originalRect Indicates the original-in-screen rect stamped at flush time.
+ * @param angle Indicates the free-form rotation angle in degrees.
+ * @return {@link NATIVE_ERROR_OK} 0 - Success.
+ *     {@link NATIVE_ERROR_INVALID_ARGUMENTS} 40001000 - buffer, currentFrameRect,
+ *         originalRect or angle is NULL, or buffer is not a valid
+ *         <b>OHNativeWindowBuffer</b>.
+ * @since 26.1.0
+ */
+int32_t OH_NativeBuffer_GetScreenInfoFromNativeWindowBuffer(OHNativeWindowBuffer *nwbuffer,
+    OH_NativeWindow_ScreenInfoRect *currentFrameRect,
+    OH_NativeWindow_ScreenInfoRect *originalRect,
+    float *angle);
+
 #ifdef __cplusplus
 }
 #endif

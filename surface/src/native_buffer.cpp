@@ -565,3 +565,36 @@ int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr,
 
     return OHOS::SURFACE_ERROR_OK;
 }
+
+int32_t OH_NativeBuffer_GetScreenInfoFromNativeWindowBuffer(OHNativeWindowBuffer *nwbuffer,
+    OH_NativeWindow_ScreenInfoRect *currentFrameRect,
+    OH_NativeWindow_ScreenInfoRect *originalRect, float *angle)
+{
+    if (nwbuffer == nullptr || currentFrameRect == nullptr ||
+        originalRect == nullptr || angle == nullptr) {
+        BLOGE("GetScreenInfo: nwbuffer, currentFrameRect, originalRect or angle is nullptr");
+        return OHOS::SURFACE_ERROR_INVALID_PARAM;
+    }
+    if (GetNativeObjectMagic(nwbuffer) != NATIVE_OBJECT_MAGIC_WINDOW_BUFFER) {
+        BLOGE("GetScreenInfo: nwbuffer magic illegal: %{public}d", GetNativeObjectMagic(nwbuffer));
+        return OHOS::SURFACE_ERROR_INVALID_PARAM;
+    }
+    if (nwbuffer->sfbuffer == nullptr) {
+        BLOGE("GetScreenInfo: sfbuffer is nullptr");
+        return OHOS::SURFACE_ERROR_INVALID_PARAM;
+    }
+    OHOS::Rect currentFrame = {0, 0, 0, 0};
+    OHOS::Rect original = {0, 0, 0, 0};
+    float angleValue = 0.0f;
+    nwbuffer->sfbuffer->GetSurfaceBufferScreenInfo(currentFrame, original, angleValue);
+    currentFrameRect->x = currentFrame.x;
+    currentFrameRect->y = currentFrame.y;
+    currentFrameRect->w = currentFrame.w;
+    currentFrameRect->h = currentFrame.h;
+    originalRect->x = original.x;
+    originalRect->y = original.y;
+    originalRect->w = original.w;
+    originalRect->h = original.h;
+    *angle = angleValue;
+    return OHOS::SURFACE_ERROR_OK;
+}
