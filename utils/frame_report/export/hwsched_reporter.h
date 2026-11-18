@@ -20,6 +20,7 @@
 
 #include <set>
 #include <atomic>
+#include <mutex>
 #include <shared_mutex>
 
 namespace OHOS {
@@ -44,6 +45,7 @@ private:
     std::set<int32_t> pidSet_;
     mutable std::atomic<int32_t> activePid_ = -1;
     mutable std::shared_mutex pidMutex_;
+    std::mutex sceneMutex_;
 };
 
 } // namespace Rosen
