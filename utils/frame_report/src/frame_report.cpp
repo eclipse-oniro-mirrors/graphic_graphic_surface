@@ -89,7 +89,6 @@ void FrameReport::SetGameScene(int32_t pid, int32_t state)
             break;
         }
         case FR_SCENE_FOREGROUND: {
-            hwschedReporter_->LoadLibrary();
             hwschedReporter_->Activate(pid);
             sceneType_ |= FR_SCENE_HWSCHED;
             break;
