@@ -220,7 +220,7 @@ HWTEST_F(HwschedReporterTest, Deactivate001, Function | MediumTest | Level2)
 * CaseDescription: 1. Activate loads library and activates pid
 *                  2. Deactivate clears pid and closes library
 */
-HWTEST_F(HwschedReporterTest, ActivateAndDeactivateLibrary001, Function | MediumTest | level2)
+HWTEST_F(HwschedReporterTest, ActivateAndDeactivateLibrary001, Function | MediumTest | Level2)
 {
     HwschedReporter reporter;
     g_dlopenSuccess = true;
