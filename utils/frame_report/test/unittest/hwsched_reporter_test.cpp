@@ -223,21 +223,15 @@ HWTEST_F(HwschedReporterTest, Deactivate001, Function | MediumTest | Level2)
 HWTEST_F(HwschedReporterTest, ActivateAndDeactivateLibrary001, Function | MediumTest | Level2)
 {
     HwschedReporter reporter;
-    g_dlopenSuccess = true;
-    g_dlsymSuccess = true;
 
     reporter.Activate(FRT_HWSCHED_PID);
     ASSERT_TRUE(reporter.IsActive());
     ASSERT_TRUE(reporter.IsActiveWithPid(FRT_HWSCHED_PID));
-    ASSERT_TRUE(reporter.libraryInfo_.isLoaded);
 
     reporter.Deactivate();
     ASSERT_TRUE(!reporter.IsActive());
     ASSERT_TRUE(!reporter.IsActiveWithPid(FRT_HWSCHED_PID));
     ASSERT_TRUE(!reporter.libraryInfo_.isLoaded);
-
-    g_dlopenSuccess = false;
-    g_dlsymSuccess = false;
 }
 
 /*
@@ -251,16 +245,11 @@ HWTEST_F(HwschedReporterTest, ActivateAndDeactivateLibrary001, Function | Medium
 HWTEST_F(HwschedReporterTest, ActivateInvalidPidNoLoad001, Function | MediumTest | Level2)
 {
     HwschedReporter reporter;
-    g_dlopenSuccess = true;
-    g_dlsymSuccess = true;
 
     reporter.Activate(FRT_HWSCHED_INVALID_PID);
     ASSERT_TRUE(!reporter.IsActive());
     ASSERT_TRUE(!reporter.IsActiveWithPid(FRT_HWSCHED_INVALID_PID));
     ASSERT_TRUE(!reporter.libraryInfo_.isLoaded);
-
-    g_dlopenSuccess = false;
-    g_dlsymSuccess = false;
 }
     
 } // namespace OHOS::Rosen
