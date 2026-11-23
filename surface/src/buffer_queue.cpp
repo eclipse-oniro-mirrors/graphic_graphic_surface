@@ -61,6 +61,8 @@ constexpr int32_t MIN_FIXED_ROTATION = -1;
 constexpr int32_t MAX_FIXED_ROTATION = 1;
 constexpr int32_t LPP_SLOT_SIZE = 8;
 constexpr int32_t MAX_LPP_SKIP_COUNT = 10;
+constexpr uint32_t MAX_WAIT_NOTIFY_FAIL_COUNT = 16;
+constexpr uint32_t MAX_WAIT_LISTENER_COUNT = 8;
 static const size_t LPP_SHARED_MEM_SIZE = 0x3000;
 static const size_t MAX_LPP_ACQUIRE_BUFFER_SIZE = 2;
 // g_ProducerId start from 1; 0 resvered for comsumer
@@ -356,7 +358,8 @@ GSError BufferQueue::SetupNewBufferLocked(sptr<SurfaceBuffer> &buffer, sptr<Buff
 
 GSError BufferQueue::ReuseBufferForBlockMode(sptr<SurfaceBuffer> &buffer, sptr<BufferExtraData> &bedata,
     BufferRequestConfig &updateConfig, const BufferRequestConfig &config,
-    struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock)
+    struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock,
+    bool willWaitNotify)
 {
     waitReqCon_.wait_for(lock, std::chrono::milliseconds(config.timeout),
         [this]() { return WaitForCondition(); });
@@ -369,9 +372,11 @@ GSError BufferQueue::ReuseBufferForBlockMode(sptr<SurfaceBuffer> &buffer, sptr<B
     if (ret == GSERROR_OK) {
         return ReuseBuffer(updateConfig, bedata, retval, lock);
     } else if (GetUsedSize() >= bufferQueueSize_ - detachReserveSlotNum_) {
+        SetWaitNotifyMarkLocked(willWaitNotify);
         RequestBufferDebugInfoLocked();
         return GSERROR_NO_BUFFER;
     }
+    SetWaitNotifyMarkLocked(willWaitNotify);
     return ret;
 }
 
@@ -393,7 +398,7 @@ GSError BufferQueue::ReuseBufferForNoBlockMode(sptr<SurfaceBuffer> &buffer, sptr
 
 GSError BufferQueue::RequestBufferLocked(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
     struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock,
-    bool listenerSeqAndFence)
+    bool listenerSeqAndFence, bool willWaitNotify)
 {
     GSError ret = RequestBufferCheckStatus();
     if (ret != GSERROR_OK) {
@@ -427,7 +432,8 @@ GSError BufferQueue::RequestBufferLocked(const BufferRequestConfig &config, sptr
         // check queue size
         if (GetUsedSize() >= bufferQueueSize_ - detachReserveSlotNum_) {
             if (!requestBufferNoBlockMode_) {
-                return ReuseBufferForBlockMode(buffer, bedata, updateConfig, config, retval, lock);
+                return ReuseBufferForBlockMode(buffer, bedata, updateConfig, config, retval, lock,
+                    willWaitNotify);
             } else {
                 return ReuseBufferForNoBlockMode(buffer, bedata, updateConfig, config, retval, lock);
             }
@@ -438,14 +444,116 @@ GSError BufferQueue::RequestBufferLocked(const BufferRequestConfig &config, sptr
 }
 
 GSError BufferQueue::RequestBuffer(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
-    struct IBufferProducer::RequestBufferReturnValue &retval)
+    struct IBufferProducer::RequestBufferReturnValue &retval, bool willWaitNotify)
 {
     sptr<ConsumerSurfaceDelegator> delegator = GetDelegator();
     if (delegator != nullptr) {
         return DelegatorDequeueBuffer(delegator, config, bedata, retval);
     }
     std::unique_lock<std::mutex> lock(mutex_);
-    return RequestBufferLocked(config, bedata, retval, lock);
+    return RequestBufferLocked(config, bedata, retval, lock, false, willWaitNotify);
+}
+
+GSError BufferQueue::RegisterWaitListener(sptr<IProducerListener> listener, int32_t pid)
+{
+    if (listener == nullptr) {
+        return GSERROR_INVALID_ARGUMENTS;
+    }
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    auto remote = listener->AsObject();
+    for (auto &entry : waitListeners_) {
+        if (entry->listener != nullptr && entry->listener->AsObject() == remote) {
+            entry->pid = pid;
+            entry->failCount.store(0, std::memory_order_relaxed);
+            return GSERROR_OK;
+        }
+    }
+    if (waitListeners_.size() >= MAX_WAIT_LISTENER_COUNT) {
+        waitListeners_.erase(waitListeners_.begin());
+        BLOGW("wait listeners full, evict oldest, uniqueId: %{public}" PRIu64 ".", uniqueId_);
+    }
+    auto entry = std::make_shared<WaitNotifyEntry>();
+    entry->listener = listener;
+    entry->pid = pid;
+    waitListeners_.emplace_back(std::move(entry));
+    return GSERROR_OK;
+}
+
+GSError BufferQueue::ClearWaitListeners()
+{
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    waitListeners_.clear();
+    waitNotifyCount_ = 0;
+    return GSERROR_OK;
+}
+
+GSError BufferQueue::PruneWaitListenersExceptPid(int32_t pid)
+{
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    for (auto iter = waitListeners_.begin(); iter != waitListeners_.end();) {
+        if ((*iter)->pid != pid) {
+            BLOGW("prune wait listener pid: %{public}d, uniqueId: %{public}" PRIu64 ".",
+                (*iter)->pid, uniqueId_);
+            iter = waitListeners_.erase(iter);
+        } else {
+            ++iter;
+        }
+    }
+    return GSERROR_OK;
+}
+
+void BufferQueue::SetWaitNotifyMarkLocked(bool willWait)
+{
+    constexpr uint32_t MAX_WAIT_NOTIFY_COUNT = 128;
+    if (willWait && !requestBufferNoBlockMode_ && !waitListeners_.empty() &&
+        waitNotifyCount_ < MAX_WAIT_NOTIFY_COUNT) {
+        waitNotifyCount_++;
+    }
+}
+
+std::vector<std::shared_ptr<BufferQueue::WaitNotifyEntry>> BufferQueue::PrepareWaitNotifyLocked()
+{
+    std::vector<std::shared_ptr<WaitNotifyEntry>> entries;
+    if (waitNotifyCount_ == 0 || waitListeners_.empty()) {
+        return entries;
+    }
+    waitNotifyCount_--;
+    entries.reserve(waitListeners_.size());
+    for (auto &entry : waitListeners_) {
+        if (entry->listener != nullptr) {
+            entries.emplace_back(entry);
+        }
+    }
+    return entries;
+}
+
+void BufferQueue::SendRequestBufferNotify(const std::vector<std::shared_ptr<WaitNotifyEntry>> &entries)
+{
+    if (entries.empty()) {
+        return;
+    }
+    for (const auto &entry : entries) {
+        auto ret = entry->listener->OnRequestBufferNotify();
+        if (ret == GSERROR_OK) {
+            entry->failCount.store(0, std::memory_order_relaxed);
+            continue;
+        }
+        uint32_t fails = entry->failCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (fails < MAX_WAIT_NOTIFY_FAIL_COUNT) {
+            continue;
+        }
+        entry->failCount.store(0, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        for (auto iter = waitListeners_.begin(); iter != waitListeners_.end();) {
+            if (iter->get() == entry.get()) {
+                BLOGW("wait notify failed too many times, remove listener, "
+                    "uniqueId: %{public}" PRIu64 ".", uniqueId_);
+                iter = waitListeners_.erase(iter);
+            } else {
+                ++iter;
+            }
+        }
+    }
 }
 
 GSError BufferQueue::SetProducerCacheCleanFlag(bool flag)
@@ -609,7 +717,8 @@ GSError BufferQueue::UpdateReuseBufferState(bool needRealloc, sptr<BufferExtraDa
     return GSERROR_OK;
 }
 
-GSError BufferQueue::CancelBufferLocked(uint32_t sequence, sptr<BufferExtraData> bedata)
+GSError BufferQueue::CancelBufferLocked(uint32_t sequence, sptr<BufferExtraData> bedata,
+    std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners)
 {
     auto mapIter = bufferQueueCache_.find(sequence);
     if (mapIter == bufferQueueCache_.end()) {
@@ -628,6 +737,7 @@ GSError BufferQueue::CancelBufferLocked(uint32_t sequence, sptr<BufferExtraData>
     mapIter->second.buffer->SetExtraData(bedata);
     mapIter->second.requestedFromListenerClientPid = 0;
 
+    waitNotifyListeners = PrepareWaitNotifyLocked();
     waitReqCon_.notify_all();
     waitAttachCon_.notify_all();
 
@@ -638,8 +748,14 @@ GSError BufferQueue::CancelBuffer(uint32_t sequence, sptr<BufferExtraData> bedat
 {
     SURFACE_TRACE_NAME_FMT("CancelBuffer name: %s queueId: %" PRIu64 " sequence: %u",
         name_.c_str(), uniqueId_, sequence);
-    std::lock_guard<std::mutex> lockGuard(mutex_);
-    return CancelBufferLocked(sequence, bedata);
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    GSError ret;
+    {
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        ret = CancelBufferLocked(sequence, bedata, waitNotifyListeners);
+    }
+    SendRequestBufferNotify(waitNotifyListeners);
+    return ret;
 }
 
 GSError BufferQueue::CheckBufferQueueCacheLocked(uint32_t sequence)
@@ -819,14 +935,19 @@ GSError BufferQueue::ReleaseLastFlushedBuffer(uint32_t sequence)
 {
     SURFACE_TRACE_NAME_FMT("ReleaseLastFlushedBuffer name: %s queueId: %" PRIu64 " seq: %u",
         name_.c_str(), uniqueId_, sequence);
-    std::lock_guard<std::mutex> lockGuard(mutex_);
-    if (acquireLastFlushedBufSequence_ == INVALID_SEQUENCE || acquireLastFlushedBufSequence_ != sequence) {
-        BLOGE("ReleaseLastFlushedBuffer lastFlushBuffer:%{public}d sequence:%{public}u, uniqueId: %{public}" PRIu64,
-            acquireLastFlushedBufSequence_, sequence, uniqueId_);
-        return SURFACE_ERROR_BUFFER_STATE_INVALID;
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    {
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        if (acquireLastFlushedBufSequence_ == INVALID_SEQUENCE || acquireLastFlushedBufSequence_ != sequence) {
+            BLOGE("ReleaseLastFlushedBuffer lastFlushBuffer:%{public}d sequence:%{public}u, uniqueId: %{public}" PRIu64,
+                acquireLastFlushedBufSequence_, sequence, uniqueId_);
+            return SURFACE_ERROR_BUFFER_STATE_INVALID;
+        }
+        acquireLastFlushedBufSequence_ = INVALID_SEQUENCE;
+        waitNotifyListeners = PrepareWaitNotifyLocked();
+        waitReqCon_.notify_all();
     }
-    acquireLastFlushedBufSequence_ = INVALID_SEQUENCE;
-    waitReqCon_.notify_all();
+    SendRequestBufferNotify(waitNotifyListeners);
     return GSERROR_OK;
 }
 
@@ -1196,11 +1317,16 @@ void BufferQueue::OnReleaseBufferWithSequenceAndFence(sptr<IProducerListener> &l
         auto ret = listener->OnBufferReleasedWithSequenceAndFence(requestBuffersAndFence.first,
             requestBuffersAndFence.second);
         if (ret != GSERROR_OK) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            auto iter = bufferQueueCache_.find(requestBuffersAndFence.first);
-            if (iter != bufferQueueCache_.end()) {
-                CancelBufferLocked(requestBuffersAndFence.first, iter->second.buffer->GetExtraData());
+            std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                auto iter = bufferQueueCache_.find(requestBuffersAndFence.first);
+                if (iter != bufferQueueCache_.end()) {
+                    CancelBufferLocked(requestBuffersAndFence.first, iter->second.buffer->GetExtraData(),
+                        waitNotifyListeners);
+                }
             }
+            SendRequestBufferNotify(waitNotifyListeners);
         }
     }
 }
@@ -1221,13 +1347,14 @@ GSError BufferQueue::ReleaseBuffer(sptr<SurfaceBuffer> &buffer, const sptr<SyncF
     uint32_t sequence = buffer->GetSeqNum();
     std::vector<std::pair<uint32_t, sptr<SyncFence>>> requestBuffersAndFences;
     bool isOnReleaseBufferWithSequenceAndFence = false;
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         SURFACE_TRACE_NAME_FMT("ReleaseBuffer name: %s queueId: %" PRIu64 " seq: %u, "
             "isOnReleaseBufferWithSequenceAndFence: %d, connectedPid: %d, listenerSeqAndFenceCallingPid: %d",
             name_.c_str(), uniqueId_, sequence, static_cast<int>(isOnReleaseBufferWithSequenceAndFence_),
             connectedPid_, listenerSeqAndFenceCallingPid_);
-        auto ret = ReleaseBufferLocked(buffer, fence, lock);
+        auto ret = ReleaseBufferLocked(buffer, fence, lock, waitNotifyListeners);
         if (ret != GSERROR_OK) {
             return ret;
         }
@@ -1242,6 +1369,7 @@ GSError BufferQueue::ReleaseBuffer(sptr<SurfaceBuffer> &buffer, const sptr<SyncF
         }
         preBufferReleasedFence_ = fence;
     }
+    SendRequestBufferNotify(waitNotifyListeners);
     ListenerBufferReleasedCb(buffer, fence, isOnReleaseBufferWithSequenceAndFence, requestBuffersAndFences);
 
     return GSERROR_OK;
@@ -1289,7 +1417,7 @@ void BufferQueue::RequestBuffersForListenerLocked(
 }
 
 GSError BufferQueue::ReleaseBufferLocked(sptr<SurfaceBuffer> &buffer, const sptr<SyncFence>& fence,
-    std::unique_lock<std::mutex> &lock)
+    std::unique_lock<std::mutex> &lock, std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners)
 {
     uint32_t sequence = buffer->GetSeqNum();
     auto mapIter = bufferQueueCache_.find(sequence);
@@ -1330,6 +1458,7 @@ GSError BufferQueue::ReleaseBufferLocked(sptr<SurfaceBuffer> &buffer, const sptr
     } else {
         freeList_.push_back(sequence);
     }
+    waitNotifyListeners = PrepareWaitNotifyLocked();
     waitReqCon_.notify_all();
     waitAttachCon_.notify_all();
     return GSERROR_OK;
@@ -1759,7 +1888,8 @@ GSError BufferQueue::UnregisterSurfaceDelegator()
     return GSERROR_OK;
 }
 
-GSError BufferQueue::SetQueueSizeLocked(uint32_t queueSize, std::unique_lock<std::mutex> &lock)
+GSError BufferQueue::SetQueueSizeLocked(uint32_t queueSize, std::unique_lock<std::mutex> &lock,
+    std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners)
 {
     if (maxQueueSize_ != 0 && queueSize > maxQueueSize_) {
         BLOGD("queueSize(%{public}u) max than maxQueueSize_(%{public}d), uniqueId: %{public}" PRIu64,
@@ -1777,6 +1907,7 @@ GSError BufferQueue::SetQueueSizeLocked(uint32_t queueSize, std::unique_lock<std
     // if increase the queue size, try to wakeup the blocked thread
     if (queueSize > bufferQueueSize_) {
         bufferQueueSize_ = queueSize;
+        waitNotifyListeners = PrepareWaitNotifyLocked();
         waitReqCon_.notify_all();
     } else {
         bufferQueueSize_ = queueSize;
@@ -1790,8 +1921,14 @@ GSError BufferQueue::SetQueueSize(uint32_t queueSize)
         BLOGW("queue size: %{public}u, uniqueId: %{public}" PRIu64 ".", queueSize, uniqueId_);
         return GSERROR_INVALID_ARGUMENTS;
     }
-    std::unique_lock<std::mutex> lock(mutex_);
-    return SetQueueSizeLocked(queueSize, lock);
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    GSError ret;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ret = SetQueueSizeLocked(queueSize, lock, waitNotifyListeners);
+    }
+    SendRequestBufferNotify(waitNotifyListeners);
+    return ret;
 }
 
 GSError BufferQueue::GetName(std::string &name)
@@ -2006,10 +2143,15 @@ GSError BufferQueue::GoBackground()
         SURFACE_TRACE_NAME_FMT("OnGoBackground name: %s queueId: %" PRIu64, name_.c_str(), uniqueId_);
         listenerClazz->OnGoBackground();
     }
-    std::unique_lock<std::mutex> lock(mutex_);
-    ClearLocked(lock);
-    waitReqCon_.notify_all();
-    SetProducerCacheCleanFlagLocked(false, lock);
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ClearLocked(lock);
+        waitNotifyListeners = PrepareWaitNotifyLocked();
+        waitReqCon_.notify_all();
+        SetProducerCacheCleanFlagLocked(false, lock);
+    }
+    SendRequestBufferNotify(waitNotifyListeners);
     return GSERROR_OK;
 }
 
@@ -2039,14 +2181,17 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
             listenerClazz->OnCleanCache(bufSeqNum);
         }
     }
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!cleanAll && bufSeqNum != nullptr) {
             MarkBufferReclaimableByIdLocked(*bufSeqNum);
         }
         ClearLocked(lock);
+        waitNotifyListeners = PrepareWaitNotifyLocked();
         waitReqCon_.notify_all();
     }
+    SendRequestBufferNotify(waitNotifyListeners);
     if (listener && !bufferInfoMap_.empty()) {
         BLOGE("cleancachetest call OnCleanCacheForBufferInfoMap, name=%{public}s", name_.c_str());
         listener->OnCleanCacheForBufferInfoMap(bufferInfoMap_);
@@ -2057,9 +2202,14 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
 
 GSError BufferQueue::OnConsumerDied()
 {
-    std::unique_lock<std::mutex> lock(mutex_);
-    ClearLocked(lock);
-    waitReqCon_.notify_all();
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ClearLocked(lock);
+        waitNotifyListeners = PrepareWaitNotifyLocked();
+        waitReqCon_.notify_all();
+    }
+    SendRequestBufferNotify(waitNotifyListeners);
     return GSERROR_OK;
 }
 
@@ -2733,6 +2883,8 @@ void BufferQueue::Dump(std::string &result)
         ", usedBufferListLen = " + std::to_string(GetUsedSize()) +
         ", freeBufferListLen = " + std::to_string(freeList_.size()) +
         ", dirtyBufferListLen = " + std::to_string(dirtyList_.size()) +
+        ", waitNotifyCount = " + std::to_string(waitNotifyCount_) +
+        ", waitListenerCount = " + std::to_string(waitListeners_.size()) +
         ", totalBuffersMemSize = " + str + "(KiB)" +
         ", hdrWhitePointBrightness = " + std::to_string(hdrWhitePointBrightness_) +
         ", sdrWhitePointBrightness = " + std::to_string(sdrWhitePointBrightness_) +
@@ -2779,9 +2931,14 @@ bool BufferQueue::GetStatus() const
 
 void BufferQueue::SetStatus(bool status)
 {
-    std::lock_guard<std::mutex> lockGuard(mutex_);
-    isValidStatus_ = status;
-    waitReqCon_.notify_all();
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    {
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        isValidStatus_ = status;
+        waitNotifyListeners = PrepareWaitNotifyLocked();
+        waitReqCon_.notify_all();
+    }
+    SendRequestBufferNotify(waitNotifyListeners);
 }
 
 uint32_t BufferQueue::GetAvailableBufferCount()
@@ -2833,11 +2990,11 @@ GSError BufferQueue::FlushBufferImprovedLocked(uint32_t sequence, sptr<BufferExt
 }
 
 GSError BufferQueue::RequestAndDetachBuffer(const BufferRequestConfig& config, sptr<BufferExtraData>& bedata,
-    struct IBufferProducer::RequestBufferReturnValue& retval)
+    struct IBufferProducer::RequestBufferReturnValue& retval, bool willWaitNotify)
 {
     SURFACE_TRACE_NAME_FMT("RequestAndDetachBuffer queueId: %" PRIu64, uniqueId_);
     std::unique_lock<std::mutex> lock(mutex_);
-    auto ret = RequestBufferLocked(config, bedata, retval, lock);
+    auto ret = RequestBufferLocked(config, bedata, retval, lock, false, willWaitNotify);
     if (ret != GSERROR_OK) {
         return ret;
     }
@@ -3068,10 +3225,16 @@ GSError BufferQueue::SetMaxQueueSize(uint32_t queueSize)
             queueSize, uniqueId_);
         return GSERROR_INVALID_ARGUMENTS;
     }
-    std::unique_lock<std::mutex> lock(mutex_);
-    maxQueueSize_ = queueSize;
-    if (bufferQueueSize_ > maxQueueSize_) {
-        return SetQueueSizeLocked(maxQueueSize_, lock);
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        maxQueueSize_ = queueSize;
+        if (bufferQueueSize_ > maxQueueSize_) {
+            auto ret = SetQueueSizeLocked(maxQueueSize_, lock, waitNotifyListeners);
+            if (ret != GSERROR_OK) {
+                return ret;
+            }
+        }
     }
     return GSERROR_OK;
 }
@@ -3358,14 +3521,17 @@ SingleBufferMode BufferQueue::GetAndResetSingleBufferMode()
 
 GSError BufferQueue::CleanReleasedBuffers(std::vector<uint32_t> &cleanedSeqNums)
 {
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (freeList_.empty()) {
             return GSERROR_OK;
         }
         CleanReleasedBuffersLocked(lock, cleanedSeqNums);
+        waitNotifyListeners = PrepareWaitNotifyLocked();
         waitReqCon_.notify_all();
     }
+    SendRequestBufferNotify(waitNotifyListeners);
     if (cleanedSeqNums.empty()) {
         return GSERROR_OK;
     }

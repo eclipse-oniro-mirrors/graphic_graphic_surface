@@ -23,6 +23,9 @@
  * and the memory data can be delivered to the consumer for data consumption.\n
  */
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <ibuffer_producer.h>
 #include <map>
 #include <string>
@@ -957,6 +960,14 @@ private:
 
     GSError RequestBufferLocked(sptr<SurfaceBuffer>& buffer,
         sptr<SyncFence>& fence, BufferRequestConfig& config);
+    bool CheckLocalWaitSupport();
+    void OnRequestBufferNotify();
+    GSError RequestBufferWithLocalWaitLocked(sptr<SurfaceBuffer>& buffer,
+        sptr<SyncFence>& fence, BufferRequestConfig& config);
+    GSError LocalWaitLoop(BufferRequestConfig& config,
+        const std::function<GSError(BufferRequestConfig&)>& attempt);
+    GSError RequestAndDetachBufferLocked(sptr<SurfaceBuffer>& buffer,
+        sptr<SyncFence>& fence, BufferRequestConfig& config);
     GSError ProducerSurfaceCancelBufferLocked(sptr<SurfaceBuffer>& buffer);
     GSError OnBufferReleasedWithSequenceAndFence(uint32_t sequence, const sptr<SyncFence> &fence);
     GSError SyncProducerCacheLocked();
@@ -993,7 +1004,15 @@ private:
     std::string bufferTypeLeak_;
     int32_t flushBufferCountAfterCleanCache_ = -1;
     mutable std::mutex preCacheBufferMutex_;
-    
+    std::mutex waitNotifyMutex_;
+    std::condition_variable waitNotifyCv_;
+    uint64_t waitNotifyGen_ = 0;
+    bool requestNotifyChecked_ = false;
+    bool requestNotifyUsable_ = false;
+    std::chrono::steady_clock::time_point lastWaitRegisterAttempt_ = {};
+    uint32_t waitNotifySilentTimeouts_ = 0;
+    std::atomic_bool requestBufferNoblockMode_ = {false};
+
     friend sptr<Surface> Surface::CreateSurfaceAsProducer(sptr<IBufferProducer>& producer);
 };
 } // namespace OHOS

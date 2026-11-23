@@ -148,6 +148,33 @@ GSError BufferClientProducer::RequestBuffer(const BufferRequestConfig &config, s
     return RequestBufferCommon(config, bedata, retval, BUFFER_PRODUCER_REQUEST_BUFFER);
 }
 
+GSError BufferClientProducer::RegisterWaitListener(sptr<IProducerListener> listener)
+{
+    if (listener == nullptr) {
+        return GSERROR_INVALID_ARGUMENTS;
+    }
+    DEFINE_MESSAGE_VARIABLES(arguments, reply, option);
+
+    if (!arguments.WriteRemoteObject(listener->AsObject())) {
+        return GSERROR_BINDER;
+    }
+
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        BLOGE("Remote is nullptr, uniqueId: %{public}" PRIu64 ".", uniqueId_);
+        return GSERROR_SERVER_ERROR;
+    }
+    int32_t ret = remote->SendRequest(BUFFER_PRODUCER_REGISTER_WAIT_LISTENER, arguments, reply, option);
+    if (ret == ERR_UNKNOWN_TRANSACTION) {
+        return SURFACE_ERROR_NOT_SUPPORT;
+    }
+    if (ret != ERR_NONE) {
+        BLOGE("SendRequest ret: %{public}d, uniqueId: %{public}" PRIu64 ".", ret, uniqueId_);
+        return GSERROR_BINDER;
+    }
+    return CheckRetval(reply);
+}
+
 GSError BufferClientProducer::ReadRequestBuffersReply(MessageParcel &reply,
     const BufferRequestConfig &config, std::vector<sptr<BufferExtraData>> &bedata,
     std::vector<RequestBufferReturnValue> &retvalues, uint32_t num)
