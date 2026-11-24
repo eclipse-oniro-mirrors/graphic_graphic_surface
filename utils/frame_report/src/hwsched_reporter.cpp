@@ -46,15 +46,20 @@ void HwschedReporter::Activate(int32_t pid)
         LOGW("HwschedReporter::Activate invalid pid=%{public}d", pid);
         return;
     }
+    std::lock_guard<std::mutex> sceneLock(sceneMutex_);
+    LoadLibrary();
     std::unique_lock lock(pidMutex_);
     pidSet_.insert(pid);
 }
 
 void HwschedReporter::Deactivate()
 {
-    std::unique_lock lock(pidMutex_);
-    pidSet_.clear();
-    activePid_.store(-1);
+    std::lock_guard<std::mutex> sceneLock(sceneMutex_);
+    {
+        std::unique_lock lock(pidMutex_);
+        pidSet_.clear();
+        activePid_.store(-1);
+    }
     CloseLibrary();
 }
 

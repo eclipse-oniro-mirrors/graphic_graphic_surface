@@ -212,5 +212,44 @@ HWTEST_F(HwschedReporterTest, Deactivate001, Function | MediumTest | Level2)
     ASSERT_TRUE(reporter.activePid_.load() == -1);
 }
 
+/*
+* Function: HwschedReporter::Activate / Deactivate library
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Activate loads library and activates pid
+*                  2. Deactivate clears pid and closes library
+*/
+HWTEST_F(HwschedReporterTest, ActivateAndDeactivateLibrary001, Function | MediumTest | Level2)
+{
+    HwschedReporter reporter;
+
+    reporter.Activate(FRT_HWSCHED_PID);
+    ASSERT_TRUE(reporter.IsActive());
+    ASSERT_TRUE(reporter.IsActiveWithPid(FRT_HWSCHED_PID));
+
+    reporter.Deactivate();
+    ASSERT_TRUE(!reporter.IsActive());
+    ASSERT_TRUE(!reporter.IsActiveWithPid(FRT_HWSCHED_PID));
+    ASSERT_TRUE(!reporter.libraryInfo_.isLoaded);
+}
+
+/*
+* Function: HwschedReporter::Activate invalid pid
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Activate with pid <=0 does not activate the scene
+*                  2. Activate with pid <=0 does not load library
+*/
+HWTEST_F(HwschedReporterTest, ActivateInvalidPidNoLoad001, Function | MediumTest | Level2)
+{
+    HwschedReporter reporter;
+
+    reporter.Activate(FRT_HWSCHED_INVALID_PID);
+    ASSERT_TRUE(!reporter.IsActive());
+    ASSERT_TRUE(!reporter.IsActiveWithPid(FRT_HWSCHED_INVALID_PID));
+    ASSERT_TRUE(!reporter.libraryInfo_.isLoaded);
+}
     
 } // namespace OHOS::Rosen
