@@ -38,6 +38,8 @@
 #ifndef NDK_INCLUDE_BUFFER_COMMON_H_
 #define NDK_INCLUDE_BUFFER_COMMON_H_
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
