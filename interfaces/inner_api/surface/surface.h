@@ -788,6 +788,20 @@ public:
         (void)angle;
         return GSERROR_NOT_SUPPORT;
     }
+    /**
+     * @brief Set whether the producer is allowed to drop queued frames in no-block mode.
+     * The consumer declares this: only latest-wins consumers (which always prefer the
+     * newest buffer, e.g. SurfaceImage) should enable it. Consumers that acquire buffers
+     * by scheduled timestamps or in strict order should keep it disabled.
+     * @param canDrop True to allow the producer to recycle flushed-but-not-acquired buffers.
+     * @return {@link GSERROR_OK} 0 - Success.
+     *         {@link SURFACE_ERROR_NOT_SUPPORT} - Not supported by implementation.
+     */
+    virtual GSError SetProducerCanDrop(bool canDrop)
+    {
+        (void)canDrop;
+        return SURFACE_ERROR_NOT_SUPPORT;
+    }
 protected:
     Surface() = default;
     GameUpscaleProcessor gameUpscaleProcessor_ = nullptr;

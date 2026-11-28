@@ -293,13 +293,13 @@ GSError BufferQueue::RequestBufferCheckStatus()
     if (!GetStatusLocked()) {
         SURFACE_TRACE_NAME_FMT("RequestBufferCheckStatus status wrong,"
             "surface name: %s queueId: %" PRIu64 " status: %u", name_.c_str(), uniqueId_, GetStatusLocked());
-        BLOGN_FAILURE_RET(GSERROR_NO_CONSUMER);
+        BLOGN_FAILURE_RET_NOLOC(GSERROR_NO_CONSUMER);
     }
     std::lock_guard<std::mutex> lockGuard(listenerMutex_);
     if (listener_ == nullptr && listenerClazz_ == nullptr) {
         SURFACE_TRACE_NAME_FMT("RequestBufferCheckStatus no listener, surface name: %s queueId: %" PRIu64,
             name_.c_str(), uniqueId_);
-        BLOGN_FAILURE_RET(SURFACE_ERROR_CONSUMER_UNREGISTER_LISTENER);
+        BLOGN_FAILURE_RET_NOLOC(SURFACE_ERROR_CONSUMER_UNREGISTER_LISTENER);
     }
 
     return GSERROR_OK;
@@ -379,7 +379,12 @@ GSError BufferQueue::ReuseBufferForNoBlockMode(sptr<SurfaceBuffer> &buffer, sptr
     BufferRequestConfig &updateConfig, const BufferRequestConfig &config,
     struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock)
 {
-    GSError ret = PopFromDirtyListLocked(buffer);
+    GSError ret = GSERROR_NO_BUFFER;
+    if (producerCanDrop_ && dirtyList_.size() > 1) {
+        buffer = bufferQueueCache_[dirtyList_.back()].buffer;
+        dirtyList_.pop_back();
+        ret = GSERROR_OK;
+    }
     if (ret == GSERROR_OK) {
         buffer->SetSurfaceBufferColorGamut(config.colorGamut);
         buffer->SetSurfaceBufferTransform(config.transform);
@@ -944,8 +949,8 @@ void BufferQueue::LogAndTraceAllBufferInBufferQueueCacheLocked()
         " Acquired: " + std::to_string(bufferState[BUFFER_STATE_ACQUIRED]);
     if (str.compare(acquireBufferStateStr_) != 0) {
         acquireBufferStateStr_ = str;
-        BLOGE("there is no dirty buffer or no dirty buffer ready, producer pid: %{public}u, "
-              "consumer pid: %{public}u, uniqueId: %{public}s", connectedPid_, getpid(), str.c_str());
+        BLOGE_NOLOC("no dirty buffer, producer pid: %{public}u, "
+            "uniqueId: %{public}s", connectedPid_, str.c_str());
     }
 }
 
@@ -2614,6 +2619,13 @@ GSError BufferQueue::GetRequestBufferNoblockMode(bool &noblock)
 {
     std::lock_guard<std::mutex> lockGuard(mutex_);
     noblock = requestBufferNoBlockMode_;
+    return GSERROR_OK;
+}
+
+GSError BufferQueue::SetProducerCanDrop(bool canDrop)
+{
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    producerCanDrop_ = canDrop;
     return GSERROR_OK;
 }
 

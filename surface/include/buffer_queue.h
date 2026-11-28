@@ -251,6 +251,7 @@ public:
     GSError GetGlobalAlpha(int32_t &alpha);
     GSError SetRequestBufferNoblockMode(bool noblock);
     GSError GetRequestBufferNoblockMode(bool &noblock);
+    GSError SetProducerCanDrop(bool canDrop);
     uint32_t GetAvailableBufferCount();
 
     void SetConnectedPid(int32_t connectedPid);
@@ -477,6 +478,7 @@ private:
     bool isPriorityAlloc_ = false;
     bool isOnReleaseBufferWithSequenceAndFence_ = false;
     int32_t dropFrameLevel_ = 0;  // Drop frame level: 0=no drop, >0=keep latest N frames
+    bool producerCanDrop_ = false;
     SingleBufferMode singleBufferMode_ = SingleBufferMode::SINGLE_BUFFER_MODE_NONE;
     std::vector<CleanCacheBufferInfo> bufferInfoMap_;
 };

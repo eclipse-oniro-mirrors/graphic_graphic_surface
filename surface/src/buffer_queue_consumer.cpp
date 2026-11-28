@@ -486,4 +486,12 @@ GSError BufferQueueConsumer::SetDropFrameLevel(int32_t level)
     }
     return bufferQueue_->SetDropFrameLevel(level);
 }
+
+GSError BufferQueueConsumer::SetProducerCanDrop(bool canDrop)
+{
+    if (bufferQueue_ == nullptr) {
+        return GSERROR_NO_CONSUMER;
+    }
+    return bufferQueue_->SetProducerCanDrop(canDrop);
+}
 } // namespace OHOS

@@ -40,6 +40,7 @@ public:
      * @return {@link GSERROR_OK} 0 - Success.
      */
     GSError Init();
+    GSError SetProducerCanDrop(bool canDrop) override;
     /**
      * @brief Determine if it is the consumer.
      *
