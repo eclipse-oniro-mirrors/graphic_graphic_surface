@@ -16,6 +16,7 @@
 #ifndef INTERFACES_INNERKITS_SURFACE_BUFFER_PRODUCER_LISTENER_H
 #define INTERFACES_INNERKITS_SURFACE_BUFFER_PRODUCER_LISTENER_H
 
+#include <functional>
 #include <refbase.h>
 #include "buffer_utils.h"
 #include "iremote_broker.h"
@@ -158,6 +159,29 @@ public:
         return GSERROR_OK;
     }
 
+    GSError OnRequestBufferNotify() override
+    {
+        MessageOption option;
+        MessageParcel arguments;
+        MessageParcel reply;
+        if (!arguments.WriteInterfaceToken(IProducerListener::GetDescriptor())) {
+            BLOGE("write interface token failed");
+            return GSERROR_BINDER;
+        }
+        option.SetFlags(MessageOption::TF_ASYNC);
+        sptr<IRemoteObject> remote = Remote();
+        if (remote == nullptr) {
+            BLOGE("listener Remote is nullptr");
+            return GSERROR_SERVER_ERROR;
+        }
+        int32_t ret = remote->SendRequest(IProducerListener::ON_REQUEST_BUFFER_NOTIFY, arguments, reply, option);
+        if (ret != ERR_NONE) {
+            BLOGE("Remote SendRequest fail, ret = %{public}d", ret);
+            return GSERROR_BINDER;
+        }
+        return GSERROR_OK;
+    }
+
     void ResetReleaseFunc() override {}
 private:
     static inline BrokerDelegator<ProducerListenerProxy> delegator_;
@@ -199,6 +223,11 @@ public:
             }
             case ON_LAYER_STATE_CHANGED: {
                 auto sret = OnLayerStateChangedRemote(arguments);
+                reply.WriteInt32(sret);
+                break;
+            }
+            case ON_REQUEST_BUFFER_NOTIFY: {
+                auto sret = OnRequestBufferNotify();
                 reply.WriteInt32(sret);
                 break;
             }
@@ -332,6 +361,42 @@ private:
     OnReleaseFunc func_;
     OnReleaseFuncWithFence funcWithFence_;
     OnReleaseFuncWithSequenceAndFence funcWithSequenceAndFence_;
+    std::mutex mutex_;
+};
+
+class RequestBufferNotifyListener : public ProducerListenerStub {
+public:
+    explicit RequestBufferNotifyListener(std::function<void()> func) : func_(std::move(func)) {};
+    ~RequestBufferNotifyListener() override = default;
+    GSError OnBufferReleased() override
+    {
+        return GSERROR_NOT_SUPPORT;
+    }
+    GSError OnBufferReleasedWithFence(const sptr<SurfaceBuffer>& buffer, const sptr<SyncFence>& fence) override
+    {
+        return GSERROR_NOT_SUPPORT;
+    }
+    GSError OnPropertyChange(const SurfaceProperty& property) override
+    {
+        return GSERROR_NOT_SUPPORT;
+    }
+    void ResetReleaseFunc() override {}
+    GSError OnRequestBufferNotify() override
+    {
+        std::function<void()> func;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (func_ != nullptr) {
+                func = func_;
+            }
+        }
+        if (func != nullptr) {
+            func();
+        }
+        return GSERROR_OK;
+    }
+private:
+    std::function<void()> func_;
     std::mutex mutex_;
 };
 

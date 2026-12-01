@@ -19,6 +19,7 @@
 #include <atomic>
 #include <map>
 #include <list>
+#include <memory>
 #include <vector>
 #include <mutex>
 
@@ -107,6 +108,13 @@ struct LppSlotInfo {
 using BufferAndFence = std::pair<sptr<SurfaceBuffer>, sptr<SyncFence>>;
 
 class SURFACE_HIDDEN BufferQueue : public RefBase {
+private:
+    struct WaitNotifyEntry {
+        sptr<IProducerListener> listener;
+        int32_t pid = 0;
+        std::atomic<uint32_t> failCount = {0};
+    };
+
 public:
     BufferQueue(const std::string &name);
     virtual ~BufferQueue();
@@ -114,7 +122,12 @@ public:
     GSError GetProducerInitInfo(ProducerInitInfo &info);
 
     GSError RequestBuffer(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
-                          struct IBufferProducer::RequestBufferReturnValue &retval);
+                          struct IBufferProducer::RequestBufferReturnValue &retval,
+                          bool willWaitNotify = false);
+
+    GSError RegisterWaitListener(sptr<IProducerListener> listener, int32_t pid);
+    GSError ClearWaitListeners();
+    GSError PruneWaitListenersExceptPid(int32_t pid);
 
     GSError ReuseBuffer(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
                         struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock,
@@ -256,7 +269,7 @@ public:
     void SetConnectedPid(int32_t connectedPid);
     void SetListenerSeqAndFenceCallingPid(int32_t listenerSeqAndFenceCallingPid);
     GSError RequestAndDetachBuffer(const BufferRequestConfig& config, sptr<BufferExtraData>& bedata,
-        struct IBufferProducer::RequestBufferReturnValue& retval);
+        struct IBufferProducer::RequestBufferReturnValue& retval, bool willWaitNotify = false);
     GSError AttachAndFlushBuffer(sptr<SurfaceBuffer>& buffer, sptr<BufferExtraData>& bedata,
         const sptr<SyncFence>& fence, BufferFlushConfigWithDamages& config, bool needMap);
     GSError GetBufferCacheConfig(const sptr<SurfaceBuffer>& buffer, BufferRequestConfig& config);
@@ -361,34 +374,40 @@ private:
         sptr<SyncFence> fence, const BufferFlushConfigWithDamages &config, std::unique_lock<std::mutex> &lock);
     GSError RequestBufferLocked(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
         struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock,
-        bool listenerSeqAndFence = false);
+        bool listenerSeqAndFence = false, bool willWaitNotify = false);
+    void SetWaitNotifyMarkLocked(bool willWait);
+    std::vector<std::shared_ptr<WaitNotifyEntry>> PrepareWaitNotifyLocked();
+    void SendRequestBufferNotify(const std::vector<std::shared_ptr<WaitNotifyEntry>> &entries);
     void RequestBuffersForListenerLocked(std::vector<std::pair<uint32_t, sptr<SyncFence>>> &requestBuffersAndFences,
         std::unique_lock<std::mutex> &lock);
     GSError SetupNewBufferLocked(sptr<SurfaceBuffer> &buffer, sptr<BufferExtraData> &bedata,
         BufferRequestConfig &updateConfig, const BufferRequestConfig &config,
         struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock);
-    GSError CancelBufferLocked(uint32_t sequence, sptr<BufferExtraData> bedata);
+    GSError CancelBufferLocked(uint32_t sequence, sptr<BufferExtraData> bedata,
+        std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners);
     void DumpPropertyListener();
     void AllocBuffers(const BufferRequestConfig &config, uint32_t allocBufferCount,
         std::map<uint32_t, sptr<SurfaceBuffer>> &surfaceBufferCache);
     void DeleteFreeListCacheLocked(uint32_t sequence);
 
     void MarkBufferReclaimableByIdLocked(uint32_t sequence);
-    GSError SetQueueSizeLocked(uint32_t queueSize, std::unique_lock<std::mutex> &lock);
+    GSError SetQueueSizeLocked(uint32_t queueSize, std::unique_lock<std::mutex> &lock,
+        std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners);
     void FlushLppBuffer();
     GSError ReuseBufferForNoBlockMode(sptr<SurfaceBuffer> &buffer, sptr<BufferExtraData> &bedata,
         BufferRequestConfig &updateConfig, const BufferRequestConfig &config,
         struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock);
     GSError ReuseBufferForBlockMode(sptr<SurfaceBuffer> &buffer, sptr<BufferExtraData> &bedata,
         BufferRequestConfig &updateConfig, const BufferRequestConfig &config,
-        struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock);
+        struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock,
+        bool willWaitNotify);
     GSError UpdateReuseBufferState(bool needRealloc, sptr<BufferExtraData> &bedata,
                                    struct IBufferProducer::RequestBufferReturnValue &retval,
                                    std::unique_lock<std::mutex> &lock, bool listenerSeqAndFence);
     void SetLppBufferConfig(sptr<SurfaceBuffer> &buffer, std::vector<Rect> &damages, const BufferSlot &slot);
     bool CheckLppFenceLocked();
     GSError ReleaseBufferLocked(sptr<SurfaceBuffer> &buffer, const sptr<SyncFence>& fence,
-        std::unique_lock<std::mutex> &lock);
+        std::unique_lock<std::mutex> &lock, std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners);
     void CleanReleasedBuffersLocked(std::unique_lock<std::mutex> &lock, std::vector<uint32_t> &cleanedSeqNums);
     void OnCleanCacheForBufferInfoMapLocked(sptr<IBufferConsumerListener> listener);
     sptr<ConsumerSurfaceDelegator> GetDelegator();
@@ -479,6 +498,8 @@ private:
     int32_t dropFrameLevel_ = 0;  // Drop frame level: 0=no drop, >0=keep latest N frames
     SingleBufferMode singleBufferMode_ = SingleBufferMode::SINGLE_BUFFER_MODE_NONE;
     std::vector<CleanCacheBufferInfo> bufferInfoMap_;
+    std::vector<std::shared_ptr<WaitNotifyEntry>> waitListeners_;
+    uint32_t waitNotifyCount_ = 0;
 };
 }; // namespace OHOS
 

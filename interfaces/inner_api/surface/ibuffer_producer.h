@@ -29,6 +29,7 @@
 #include "external_window.h"
 
 namespace OHOS {
+constexpr int32_t LOCAL_WAIT_MIN_TIMEOUT = 100;
 class SyncFence;
 class IBufferProducerToken : public IRemoteBroker {
 public:
@@ -296,6 +297,11 @@ public:
         (void)angle;
         return GSERROR_NOT_SUPPORT;
     }
+    virtual GSError RegisterWaitListener(sptr<IProducerListener> listener)
+    {
+        (void)listener;
+        return SURFACE_ERROR_NOT_SUPPORT;
+    }
     DECLARE_INTERFACE_DESCRIPTOR(u"surf.IBufferProducer");
 
 protected:
@@ -372,6 +378,7 @@ protected:
         BUFFER_PRODUCER_GET_VIDEO_DIMENSION_TYPE,
         BUFFER_PRODUCER_SET_SCREEN_INFO,
         BUFFER_PRODUCER_GET_SCREEN_INFO,
+        BUFFER_PRODUCER_REGISTER_WAIT_LISTENER,
     };
 };
 } // namespace OHOS

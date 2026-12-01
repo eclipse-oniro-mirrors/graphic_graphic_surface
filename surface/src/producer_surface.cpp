@@ -18,7 +18,8 @@
 #include <cinttypes>
 #include <sys/ioctl.h>
 #include <cerrno>
- 
+#include <chrono>
+
 #include <linux/dma-buf.h>
 
 #include "buffer_log.h"
@@ -213,7 +214,121 @@ GSError ProducerSurface::RequestBuffer(sptr<SurfaceBuffer>& buffer,
         gameUpscaleProcessor_(&requestConfig.width, &requestConfig.height);
     }
     std::lock_guard<std::mutex> lockGuard(mutex_);
+    if (requestConfig.timeout > LOCAL_WAIT_MIN_TIMEOUT && !requestBufferNoblockMode_.load() &&
+        CheckLocalWaitSupport()) {
+        SURFACE_TRACE_NAME_FMT("RequestBuffer LocalWait, uniqueId: %" PRIu64 ".", GetUniqueId());
+        return RequestBufferWithLocalWaitLocked(buffer, fence, requestConfig);
+    }
     return RequestBufferLocked(buffer, fence, requestConfig);
+}
+
+bool ProducerSurface::CheckLocalWaitSupport()
+{
+    constexpr auto WAIT_REGISTER_RETRY_INTERVAL = std::chrono::seconds(1);
+    {
+        std::lock_guard<std::mutex> lockGuard(waitNotifyMutex_);
+        if (requestNotifyChecked_) {
+            return requestNotifyUsable_;
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastWaitRegisterAttempt_ < WAIT_REGISTER_RETRY_INTERVAL) {
+            return false;
+        }
+        lastWaitRegisterAttempt_ = now;
+    }
+    if (producer_ == nullptr) {
+        return false;
+    }
+    auto notifyFunc = [weakThis = wptr(this)]() {
+        auto pSurface = weakThis.promote();
+        if (pSurface == nullptr) {
+            return;
+        }
+        pSurface->OnRequestBufferNotify();
+    };
+    sptr<IProducerListener> listener = new RequestBufferNotifyListener(notifyFunc);
+    GSError ret = producer_->RegisterWaitListener(listener);
+    std::lock_guard<std::mutex> lockGuard(waitNotifyMutex_);
+    if (requestNotifyChecked_) {
+        return requestNotifyUsable_;
+    }
+    if (ret == GSERROR_OK) {
+        requestNotifyUsable_ = true;
+        requestNotifyChecked_ = true;
+        BLOGD("RequestBuffer local wait enabled, uniqueId: %{public}" PRIu64 ".", queueId_);
+        return true;
+    }
+    if (ret == SURFACE_ERROR_NOT_SUPPORT) {
+        requestNotifyUsable_ = false;
+        requestNotifyChecked_ = true;
+        BLOGW("server does not support wait listener, uniqueId: %{public}" PRIu64 ".", queueId_);
+        return false;
+    }
+    BLOGW("RegisterWaitListener transient fail, ret: %{public}d, uniqueId: %{public}" PRIu64 ".",
+        ret, queueId_);
+    return false;
+}
+
+void ProducerSurface::OnRequestBufferNotify()
+{
+    {
+        std::lock_guard<std::mutex> lockGuard(waitNotifyMutex_);
+        waitNotifyGen_++;
+    }
+    waitNotifyCv_.notify_all();
+}
+
+GSError ProducerSurface::RequestBufferWithLocalWaitLocked(sptr<SurfaceBuffer>& buffer,
+    sptr<SyncFence>& fence, BufferRequestConfig& config)
+{
+    return LocalWaitLoop(config, [this, &buffer, &fence](BufferRequestConfig &attemptConfig) -> GSError {
+        return RequestBufferLocked(buffer, fence, attemptConfig);
+    });
+}
+
+GSError ProducerSurface::LocalWaitLoop(BufferRequestConfig& config,
+    const std::function<GSError(BufferRequestConfig&)>& attempt)
+{
+    constexpr uint32_t WAIT_NOTIFY_SILENT_RETRY_LIMIT = 2;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(config.timeout);
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto now = std::chrono::steady_clock::now();
+        uint64_t gen = 0;
+        {
+            std::lock_guard<std::mutex> lockGuard(waitNotifyMutex_);
+            gen = waitNotifyGen_;
+        }
+        BufferRequestConfig attemptConfig = config;
+        attemptConfig.timeout = static_cast<int32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        GSError ret = attempt(attemptConfig);
+        if (ret != GSERROR_NO_BUFFER) {
+            return ret;
+        }
+        {
+            std::unique_lock<std::mutex> lockGuard(waitNotifyMutex_);
+            if (waitNotifyGen_ != gen) {
+                waitNotifySilentTimeouts_ = 0;
+                continue;
+            }
+            waitNotifyCv_.wait_until(lockGuard, deadline, [this, gen]() { return waitNotifyGen_ != gen; });
+            if (waitNotifyGen_ != gen) {
+                waitNotifySilentTimeouts_ = 0;
+                continue;
+            }
+            waitNotifySilentTimeouts_++;
+            if (waitNotifySilentTimeouts_ >= WAIT_NOTIFY_SILENT_RETRY_LIMIT) {
+                requestNotifyChecked_ = false;
+                requestNotifyUsable_ = false;
+                waitNotifySilentTimeouts_ = 0;
+                BLOGW("wait notify silent, reset local wait, uniqueId: %{public}" PRIu64 ".", queueId_);
+            }
+            break;
+        }
+    }
+    BufferRequestConfig probeConfig = config;
+    probeConfig.timeout = 0;
+    return attempt(probeConfig);
 }
 
 GSError ProducerSurface::SetMetadataValue(sptr<SurfaceBuffer>& buffer)
@@ -1472,6 +1587,7 @@ GSError ProducerSurface::SetRequestBufferNoblockMode(bool noblock)
     if (producer_ == nullptr) {
         return GSERROR_INVALID_ARGUMENTS;
     }
+    requestBufferNoblockMode_.store(noblock);
     return producer_->SetRequestBufferNoblockMode(noblock);
 }
 
@@ -1501,10 +1617,23 @@ GSError ProducerSurface::RequestAndDetachBuffer(sptr<SurfaceBuffer>& buffer, spt
     if (producer_ == nullptr) {
         return GSERROR_INVALID_ARGUMENTS;
     }
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    if (config.timeout > LOCAL_WAIT_MIN_TIMEOUT && !requestBufferNoblockMode_.load() &&
+        CheckLocalWaitSupport()) {
+        SURFACE_TRACE_NAME_FMT("RequestAndDetachBuffer LocalWait, uniqueId: %" PRIu64 ".", GetUniqueId());
+        return LocalWaitLoop(config, [this, &buffer, &fence](BufferRequestConfig &attemptConfig) -> GSError {
+            return RequestAndDetachBufferLocked(buffer, fence, attemptConfig);
+        });
+    }
+    return RequestAndDetachBufferLocked(buffer, fence, config);
+}
+
+GSError ProducerSurface::RequestAndDetachBufferLocked(sptr<SurfaceBuffer>& buffer,
+    sptr<SyncFence>& fence, BufferRequestConfig& config)
+{
     IBufferProducer::RequestBufferReturnValue retval;
     sptr<BufferExtraData> bedataimpl = new BufferExtraDataImpl;
 
-    std::lock_guard<std::mutex> lockGuard(mutex_);
     GSError ret = producer_->RequestAndDetachBuffer(config, bedataimpl, retval);
     if (ret != GSERROR_OK) {
         if (ret == GSERROR_NO_CONSUMER) {

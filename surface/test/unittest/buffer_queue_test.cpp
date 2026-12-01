@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <fcntl.h>
+#include <functional>
 #include <map>
 #include <surface.h>
 #include <sys/mman.h>
@@ -2943,7 +2944,8 @@ HWTEST_F(BufferQueueTest, ReleaseBufferLocked001, TestSize.Level0)
     std::unique_lock<std::mutex> lock(mutex);
     sptr<SyncFence> fence = nullptr;
     sptr<SurfaceBuffer> buffer = new SurfaceBufferImpl();
-    auto ret = bq->ReleaseBufferLocked(buffer, fence, lock);
+    std::vector<std::shared_ptr<BufferQueue::WaitNotifyEntry>> waitNotifyListeners;
+    auto ret = bq->ReleaseBufferLocked(buffer, fence, lock, waitNotifyListeners);
     ASSERT_EQ(ret, OHOS::SURFACE_ERROR_BUFFER_NOT_INCACHE);
 
     ret = bq->RequestBuffer(requestConfig, bedata, retval);
@@ -4002,6 +4004,234 @@ HWTEST_F(BufferQueueTest, ScreenInfo003, TestSize.Level0)
     ASSERT_EQ(ret, GSERROR_OK);
 }
 
+// ------------------------- wait listener (fix ipc full) -------------------------
+namespace {
+class WaitNotifyCountingListener : public ProducerListenerStub {
+public:
+    WaitNotifyCountingListener() = default;
+    ~WaitNotifyCountingListener() override = default;
+    GSError OnBufferReleased() override { return GSERROR_NOT_SUPPORT; }
+    GSError OnBufferReleasedWithFence(const sptr<SurfaceBuffer>& buffer, const sptr<SyncFence>& fence) override
+    {
+        return GSERROR_NOT_SUPPORT;
+    }
+    GSError OnPropertyChange(const SurfaceProperty& property) override { return GSERROR_NOT_SUPPORT; }
+    GSError OnRequestBufferNotify() override
+    {
+        callCount++;
+        return GSERROR_OK;
+    }
+    void ResetReleaseFunc() override {}
+    std::atomic<int32_t> callCount { 0 };
+};
+
+// Fails the first failCount calls, succeeds the next successCount calls, then fails forever.
+class WaitNotifyFlakyListener : public ProducerListenerStub {
+public:
+    explicit WaitNotifyFlakyListener(int32_t failCount, int32_t successCount = 0)
+        : failCount_(failCount), successCount_(successCount) {}
+    ~WaitNotifyFlakyListener() override = default;
+    GSError OnBufferReleased() override { return GSERROR_NOT_SUPPORT; }
+    GSError OnBufferReleasedWithFence(const sptr<SurfaceBuffer>& buffer, const sptr<SyncFence>& fence) override
+    {
+        return GSERROR_NOT_SUPPORT;
+    }
+    GSError OnPropertyChange(const SurfaceProperty& property) override { return GSERROR_NOT_SUPPORT; }
+    GSError OnRequestBufferNotify() override
+    {
+        callCount++;
+        int32_t index = callIndex_++;
+        if (index < failCount_) {
+            return GSERROR_BINDER;
+        }
+        if (index < failCount_ + successCount_) {
+            return GSERROR_OK;
+        }
+        return GSERROR_BINDER;
+    }
+    void ResetReleaseFunc() override {}
+    std::atomic<int32_t> callCount { 0 };
+private:
+    std::atomic<int32_t> callIndex_ { 0 };
+    int32_t failCount_;
+    int32_t successCount_;
+};
+} // namespace
+
+// Constants below must be kept in sync with the wait-notify constants in
+// surface/src/buffer_queue.cpp (they are not exported for tests).
+constexpr int32_t TEST_WAIT_LISTENER_PID = 9999;
+constexpr int32_t TEST_WAIT_LISTENER_OTHER_PID = 10000;
+constexpr int32_t TEST_WAIT_LISTENER_CAP = 8; // MAX_WAIT_LISTENER_COUNT
+constexpr int32_t TEST_WAIT_NOTIFY_FAIL_LIMIT = 16; // MAX_WAIT_NOTIFY_FAIL_COUNT
+constexpr uint32_t TEST_WAIT_NOTIFY_MARK_CAP = 128; // MAX_WAIT_NOTIFY_COUNT
+constexpr int32_t TEST_WAIT_NOTIFY_MARK_ROUNDS = 200; // more marks than the cap
+constexpr uint32_t TEST_WAIT_NOTIFY_QUEUE_SIZE = 1; // single-buffer queue for full-queue cases
+constexpr uint32_t TEST_WAIT_NOTIFY_GROWN_QUEUE_SIZE = 2; // grown size freeing one slot
+constexpr int32_t TEST_NOTIFY_COUNT_ONCE = 1;
+constexpr int32_t TEST_NOTIFY_COUNT_AFTER_SECOND = 2;
+constexpr int32_t TEST_NOTIFY_COUNT_AFTER_THIRD = 3;
+
+static sptr<BufferQueue> CreateWaitNotifyQueue(const std::string &name)
+{
+    sptr<BufferQueue> localBq = new BufferQueue(name);
+    sptr<IBufferConsumerListener> consumerListener = new BufferConsumerListener();
+    localBq->RegisterConsumerListener(consumerListener);
+    localBq->SetQueueSize(TEST_WAIT_NOTIFY_QUEUE_SIZE);
+    return localBq;
+}
+
+// Occupy the only buffer of a size-1 queue, then trigger one NO_BUFFER mark.
+static GSError OccupyAndMarkOnce(sptr<BufferQueue> &localBq,
+    struct IBufferProducer::RequestBufferReturnValue &retval)
+{
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    GSError ret = localBq->RequestBuffer(BufferQueueTest::requestConfig, bedata, retval);
+    if (ret != GSERROR_OK) {
+        return ret;
+    }
+    struct IBufferProducer::RequestBufferReturnValue markRetval;
+    ret = localBq->RequestBuffer(BufferQueueTest::requestConfig, bedata, markRetval, true);
+    if (ret != GSERROR_NO_BUFFER) {
+        return ret == GSERROR_OK ? GSERROR_INTERNAL : ret;
+    }
+    return GSERROR_OK;
+}
+
+/*
+* Function: RegisterWaitListener
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. call RegisterWaitListener with nullptr and check ret
+*                  2. call RegisterWaitListener with a valid listener and check ret
+*/
+HWTEST_F(BufferQueueTest, RegisterWaitListener001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyParam");
+    ASSERT_EQ(localBq->RegisterWaitListener(nullptr, TEST_WAIT_LISTENER_PID), GSERROR_INVALID_ARGUMENTS);
+    sptr<IProducerListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify mark and consume
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register a wait listener, accumulate marks by repeated NO_BUFFER requests
+*                  2. each cancel consumes one mark and sends one notify
+*                  3. no notify after all marks are consumed
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyMarkConsume001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyMark");
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    // Two more NO_BUFFER requests accumulate two extra marks.
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    struct IBufferProducer::RequestBufferReturnValue markRetval;
+    ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, markRetval, true), GSERROR_NO_BUFFER);
+    ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, markRetval, true), GSERROR_NO_BUFFER);
+    // 3 marks in total.
+
+    // First cancel consumes one mark and notifies once.
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    // Re-occupy the free slot with a successful request (no new mark) and cancel again:
+    // the second and third cancels consume the remaining two marks.
+    struct IBufferProducer::RequestBufferReturnValue retval2;
+    ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, retval2), GSERROR_OK);
+    ASSERT_EQ(localBq->CancelBuffer(retval2.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_AFTER_SECOND);
+    struct IBufferProducer::RequestBufferReturnValue retval3;
+    ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, retval3), GSERROR_OK);
+    ASSERT_EQ(localBq->CancelBuffer(retval3.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_AFTER_THIRD);
+
+    // All marks consumed: cancel without a pending mark must not notify.
+    GSError ret = localBq->RequestBuffer(requestConfig, bedata, retval);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_AFTER_THIRD);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify consecutive-failure cleanup
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register a listener whose OnRequestBufferNotify always fails
+*                  2. each mark-then-cancel round fails one notify and grows the counter
+*                  3. after 16 consecutive failures the listener is cleared and no more notify
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyConsecutiveFail001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyFail");
+    constexpr int32_t flakyAlwaysFailCount = TEST_WAIT_NOTIFY_FAIL_LIMIT + 1; // never reaches success phase
+    sptr<WaitNotifyFlakyListener> listener = new WaitNotifyFlakyListener(flakyAlwaysFailCount);
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    for (int32_t i = 0; i < TEST_WAIT_NOTIFY_FAIL_LIMIT; i++) {
+        ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+        ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    }
+    EXPECT_EQ(listener->callCount.load(), TEST_WAIT_NOTIFY_FAIL_LIMIT);
+
+    // Listener cleared after 16 consecutive failures: mark-then-cancel sends no notify.
+    struct IBufferProducer::RequestBufferReturnValue markRetval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, markRetval), GSERROR_NO_BUFFER);
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_WAIT_NOTIFY_FAIL_LIMIT);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify failure counter reset on success
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register a listener failing the first 2 calls then succeeding
+*                  2. a success resets the consecutive-failure counter to 0
+*                  3. 2 failures + 1 success + 16 consecutive failures reaches the threshold
+*                     at the 19th call, and the chain is cleared afterwards
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyFailResetOnSuccess001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyReset");
+    constexpr int32_t initialFailCount = 2;
+    constexpr int32_t initialSuccessCount = 1;
+    constexpr int32_t totalCalls = initialFailCount + initialSuccessCount + TEST_WAIT_NOTIFY_FAIL_LIMIT;
+    // Fails the first 2 calls, succeeds the 3rd, then fails forever: only 16 consecutive
+    // failures after the success can reach the cleanup threshold.
+    sptr<WaitNotifyFlakyListener> listener = new WaitNotifyFlakyListener(initialFailCount, initialSuccessCount);
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    for (int32_t i = 0; i < totalCalls; i++) {
+        ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+        ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    }
+    EXPECT_EQ(listener->callCount.load(), totalCalls);
+
+    // Without 16 consecutive failures the listener survived until the last call; now cleared.
+    struct IBufferProducer::RequestBufferReturnValue markRetval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, markRetval), GSERROR_NO_BUFFER);
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), totalCalls);
+    localBq = nullptr;
+}
+
 /*
  * Function: CleanReleasedBuffers
  * Type: Function
@@ -4051,6 +4281,267 @@ HWTEST_F(BufferQueueTest, CleanReleasedBuffers005, TestSize.Level0)
     ASSERT_EQ(cleanedSeqNums[0], sequence);
     ASSERT_EQ(bq->acquireLastFlushedBufSequence_, 0xFFFFFFFFu);
     ASSERT_EQ(bq->ReleaseLastFlushedBuffer(sequence), SURFACE_ERROR_BUFFER_STATE_INVALID);
+}
+
+/*
+* Function: Wait notify mark upper bound
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register a wait listener
+*                  2. accumulate 200 NO_BUFFER marks on a full queue
+*                  3. waitNotifyCount_ is capped at 128 (MAX_WAIT_NOTIFY_COUNT)
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyMarkUpperBound001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyBound");
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    struct IBufferProducer::RequestBufferReturnValue markRetval;
+    for (int32_t i = 0; i < TEST_WAIT_NOTIFY_MARK_ROUNDS; i++) {
+        ASSERT_EQ(localBq->RequestBuffer(requestConfig, bedata, markRetval, true), GSERROR_NO_BUFFER);
+    }
+    EXPECT_EQ(localBq->waitNotifyCount_, TEST_WAIT_NOTIFY_MARK_CAP); // 201 marks requested, capped at 128
+
+    // No notify is sent before any consume path runs.
+    EXPECT_EQ(listener->callCount.load(), 0);
+    localBq = nullptr;
+}
+
+static void TriggerWaitNotifyOnce(const std::string &name,
+    const std::function<GSError(sptr<BufferQueue> &)> &trigger)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue(name);
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    ASSERT_EQ(trigger(localBq), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    localBq = nullptr;
+}
+
+static void TriggerWaitNotifyOnCleanReleasedBuffers()
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyReleased");
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, nullptr), GSERROR_OK); // mark consumed: count=1
+    // Accumulate a new mark, then release the slot back to the free list.
+    struct IBufferProducer::RequestBufferReturnValue occupyRetval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, occupyRetval), GSERROR_OK);
+    ASSERT_EQ(localBq->CancelBuffer(occupyRetval.sequence, nullptr), GSERROR_OK); // count=2
+    std::vector<uint32_t> cleanedSeqNums;
+    ASSERT_EQ(localBq->CleanReleasedBuffers(cleanedSeqNums), GSERROR_OK);
+    // notify count after two cancels: each cancel consumed one mark and notified once
+    constexpr int32_t notifyCountAfterCancels = 2;
+    EXPECT_EQ(listener->callCount.load(), notifyCountAfterCancels);
+    localBq = nullptr;
+}
+
+static void TriggerWaitNotifyOnReleaseLastFlushedBuffer()
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyLastFlush");
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    sptr<SyncFence> flushFence = SyncFence::INVALID_FENCE;
+    BufferFlushConfigWithDamages flushDamages = {};
+    ASSERT_EQ(localBq->FlushBuffer(retval.sequence, bedata, flushFence, flushDamages), GSERROR_OK);
+    sptr<SurfaceBuffer> lastFlushedBuffer = nullptr;
+    sptr<SyncFence> lastFlushedFence = SyncFence::INVALID_FENCE;
+    // element count of a 4x4 transform matrix
+    constexpr int32_t matrixSize = 16;
+    float matrix[matrixSize] = { 0.0f };
+    ASSERT_EQ(localBq->AcquireLastFlushedBuffer(lastFlushedBuffer, lastFlushedFence, matrix, matrixSize, false),
+        GSERROR_OK);
+    ASSERT_EQ(localBq->ReleaseLastFlushedBuffer(lastFlushedBuffer->GetSeqNum()), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify trigger points
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register a wait listener and reserve one mark on a full queue
+*                  2. trigger each buffer-available path (GoBackground / CleanCache /
+*                     OnConsumerDied / SetStatus / CleanReleasedBuffers / SetQueueSize /
+*                     ReleaseLastFlushedBuffer) and check the mark is consumed and notified
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyTriggerPoints001, TestSize.Level0)
+{
+    TriggerWaitNotifyOnce("waitNotifyGoBg", [](sptr<BufferQueue> &localBq) {
+        return localBq->GoBackground();
+    });
+    TriggerWaitNotifyOnce("waitNotifyClean", [](sptr<BufferQueue> &localBq) {
+        return localBq->CleanCache(true, nullptr);
+    });
+    TriggerWaitNotifyOnce("waitNotifyDied", [](sptr<BufferQueue> &localBq) {
+        return localBq->OnConsumerDied();
+    });
+    TriggerWaitNotifyOnce("waitNotifyStatus", [](sptr<BufferQueue> &localBq) {
+        localBq->SetStatus(false);
+        return GSERROR_OK;
+    });
+    TriggerWaitNotifyOnCleanReleasedBuffers();
+    TriggerWaitNotifyOnce("waitNotifyGrow", [](sptr<BufferQueue> &localBq) {
+        // used size(1) < new size(2): a slot is free
+        return localBq->SetQueueSize(TEST_WAIT_NOTIFY_GROWN_QUEUE_SIZE);
+    });
+    TriggerWaitNotifyOnReleaseLastFlushedBuffer();
+}
+
+/*
+* Function: Wait notify multi-listener fanout
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register two wait listeners from the same pid
+*                  2. reserve one mark on a full queue, then cancel
+*                  3. both listeners are notified once
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyMultiListenerFanout001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyFanout");
+    sptr<WaitNotifyCountingListener> listener1 = new WaitNotifyCountingListener();
+    sptr<WaitNotifyCountingListener> listener2 = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener1, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    ASSERT_EQ(localBq->RegisterWaitListener(listener2, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener1->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    EXPECT_EQ(listener2->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify listener dedup on re-register
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register the same listener object twice
+*                  2. reserve one mark, then cancel
+*                  3. the listener is notified only once (no duplicate entry)
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyListenerDedup001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyDedup");
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify listener LRU eviction
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register MAX_WAIT_LISTENER_COUNT + 1 listeners
+*                  2. the oldest listener is evicted on the overflowing registration
+*                  3. after one mark + cancel the evicted listener gets no notify,
+*                     the others get one each
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyListenerLruEvict001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyLru");
+    sptr<WaitNotifyCountingListener> evicted = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(evicted, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    std::vector<sptr<WaitNotifyCountingListener>> survivors;
+    // 1 + cap(8) registrations: the first one is evicted on the overflowing registration
+    constexpr int32_t survivorCount = TEST_WAIT_LISTENER_CAP;
+    for (int32_t i = 0; i < survivorCount; i++) {
+        sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+        ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+        survivors.emplace_back(listener);
+    }
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(evicted->callCount.load(), 0);
+    for (auto &listener : survivors) {
+        EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    }
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify prune by pid
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. register two listeners with different pids
+*                  2. prune listeners except the kept pid
+*                  3. after one mark + cancel only the kept listener is notified
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyPruneByPid001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyPrune");
+    sptr<WaitNotifyCountingListener> keptListener = new WaitNotifyCountingListener();
+    sptr<WaitNotifyCountingListener> staleListener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(keptListener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    ASSERT_EQ(localBq->RegisterWaitListener(staleListener, TEST_WAIT_LISTENER_OTHER_PID), GSERROR_OK);
+    ASSERT_EQ(localBq->PruneWaitListenersExceptPid(TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(keptListener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    EXPECT_EQ(staleListener->callCount.load(), 0);
+    localBq = nullptr;
+}
+
+/*
+* Function: Wait notify clear listeners
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. reserve one mark, then clear all listeners
+*                  2. the pending mark is dropped: cancel sends no notify
+*                  3. re-register and repeat mark + cancel: exactly one notify
+*/
+HWTEST_F(BufferQueueTest, WaitNotifyClearListeners001, TestSize.Level0)
+{
+    sptr<BufferQueue> localBq = CreateWaitNotifyQueue("waitNotifyClear");
+    sptr<WaitNotifyCountingListener> listener = new WaitNotifyCountingListener();
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+
+    struct IBufferProducer::RequestBufferReturnValue retval;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval), GSERROR_OK);
+    ASSERT_EQ(localBq->ClearWaitListeners(), GSERROR_OK);
+    EXPECT_EQ(localBq->waitNotifyCount_, 0u);
+    sptr<BufferExtraData> bedata = new BufferExtraDataImpl;
+    ASSERT_EQ(localBq->CancelBuffer(retval.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), 0);
+
+    ASSERT_EQ(localBq->RegisterWaitListener(listener, TEST_WAIT_LISTENER_PID), GSERROR_OK);
+    struct IBufferProducer::RequestBufferReturnValue retval2;
+    ASSERT_EQ(OccupyAndMarkOnce(localBq, retval2), GSERROR_OK);
+    ASSERT_EQ(localBq->CancelBuffer(retval2.sequence, bedata), GSERROR_OK);
+    EXPECT_EQ(listener->callCount.load(), TEST_NOTIFY_COUNT_ONCE);
+    localBq = nullptr;
 }
 
 /*

@@ -43,6 +43,8 @@ public:
     GSError RequestBuffers(const BufferRequestConfig &config, std::vector<sptr<BufferExtraData>> &bedata,
         std::vector<RequestBufferReturnValue> &retvalues) override;
 
+    GSError RegisterWaitListener(sptr<IProducerListener> listener) override;
+
     GSError GetProducerInitInfo(ProducerInitInfo &info) override;
 
     GSError CancelBuffer(uint32_t sequence, sptr<BufferExtraData> bedata) override;
@@ -160,6 +162,11 @@ private:
 
     int32_t GetProducerInitInfoRemote(MessageParcel &arguments, MessageParcel &reply, MessageOption &option);
     int32_t RequestBufferRemote(MessageParcel &arguments, MessageParcel &reply, MessageOption &option);
+    int32_t RegisterWaitListenerRemote(MessageParcel &arguments, MessageParcel &reply, MessageOption &option);
+    GSError RequestBufferInner(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
+        RequestBufferReturnValue &retval, bool willWaitNotify);
+    GSError RequestAndDetachBufferInner(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
+        RequestBufferReturnValue &retval, bool willWaitNotify);
     int32_t RequestBuffersRemote(MessageParcel &arguments, MessageParcel &reply, MessageOption &option);
     int32_t WriteInvalidRequestBuffersReply(MessageParcel &reply);
     bool WriteOneRequestBufferReply(MessageParcel &reply, const RequestBufferReturnValue &retval,

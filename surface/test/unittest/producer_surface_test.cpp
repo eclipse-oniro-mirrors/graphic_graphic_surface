@@ -12,6 +12,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <chrono>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <securec.h>
@@ -19,6 +20,7 @@
 #include <surface.h>
 #include <consumer_surface.h>
 #include <sys/time.h>
+#include <thread>
 #include <producer_surface.h>
 
 #include "buffer_consumer_listener.h"
@@ -890,14 +892,14 @@ HWTEST_F(ProducerSurfaceTest, UserDataChangeListen002, TestSize.Level0)
     sptr<IBufferProducer> producerTestUserData = csurf->GetProducer();
     sptr<Surface> pSurfaceTestUserData = Surface::CreateSurfaceAsProducer(producerTestUserData);
 
-    auto func = [&pSurfaceTestUserData](const std::string& FuncName) {
+    auto func = [&pSurfaceTestUserData](const std::string& funcName) {
         constexpr int32_t registerListenerNum = 1000;
         std::vector<GSError> ret(registerListenerNum, OHOS::GSERROR_INVALID_ARGUMENTS);
         std::string strs[registerListenerNum];
         constexpr int32_t stringLengthMax = 32;
         char str[stringLengthMax] = {};
         for (int i = 0; i < registerListenerNum; i++) {
-            auto secRet = snprintf_s(str, sizeof(str), sizeof(str) - 1, "%s%d", FuncName.c_str(), i);
+            auto secRet = snprintf_s(str, sizeof(str), sizeof(str) - 1, "%s%d", funcName.c_str(), i);
             ASSERT_GT(secRet, 0);
             strs[i] = str;
             ASSERT_EQ(pSurfaceTestUserData->RegisterUserDataChangeListener(strs[i], [i, &ret]
@@ -906,7 +908,7 @@ HWTEST_F(ProducerSurfaceTest, UserDataChangeListen002, TestSize.Level0)
             }), OHOS::GSERROR_OK);
         }
 
-        if (pSurfaceTestUserData->SetUserData("Regist", FuncName) == OHOS::GSERROR_OK) {
+        if (pSurfaceTestUserData->SetUserData("Regist", funcName) == OHOS::GSERROR_OK) {
             for (int i = 0; i < registerListenerNum; i++) {
                 ASSERT_EQ(ret[i], OHOS::GSERROR_OK);
             }
@@ -2444,7 +2446,7 @@ HWTEST_F(ProducerSurfaceTest, RequestBufferConcurrence, TestSize.Level0)
         EXPECT_EQ(ret, OHOS::GSERROR_OK);
     }
 
-    auto func = [&pSurfaceTmp](const std::string& FuncName) {
+    auto func = [&pSurfaceTmp](const std::string& funcName) {
         usleep(1000);
         clock_t start = clock();
         pSurfaceTmp->GetSurfaceSourceType();
@@ -2491,7 +2493,7 @@ HWTEST_F(ProducerSurfaceTest, RequestBufferConcurrence002, TestSize.Level0)
     sptr<SurfaceBuffer> buffer = nullptr;
     int releaseFence = -1;
 
-    auto func = [&pSurfaceTmp](const std::string& FuncName) {
+    auto func = [&pSurfaceTmp](const std::string& funcName) {
         for (uint32_t i = 0; i < 300000; i++) {
             usleep(5);
             pSurfaceTmp->SetScalingMode(ScalingMode::SCALING_MODE_SCALE_TO_WINDOW);
@@ -2551,7 +2553,7 @@ HWTEST_F(ProducerSurfaceTest, RequestBufferConcurrence003, TestSize.Level0)
     sptr<SurfaceBuffer> buffer = nullptr;
     int releaseFence = -1;
 
-    auto func = [&pSurfaceTmp, &cSurfTmp](const std::string& FuncName) {
+    auto func = [&pSurfaceTmp, &cSurfTmp](const std::string& funcName) {
         sptr<SurfaceBuffer> buffer;
         int32_t flushFence;
         int64_t timestamp;
@@ -2633,7 +2635,7 @@ HWTEST_F(ProducerSurfaceTest, RequestBufferConcurrence004, TestSize.Level0)
         },
     };
 
-    auto func = [&pSurfaceTmp, &buffer, &requestConfigTmp, &releaseFence, &flushConfig](const std::string& FuncName) {
+    auto func = [&pSurfaceTmp, &buffer, &requestConfigTmp, &releaseFence, &flushConfig](const std::string& funcName) {
         for (uint32_t i = 0; i < 10000; i++) {
             GSError ret = pSurfaceTmp->RequestBuffer(buffer, releaseFence, requestConfigTmp);
             if (ret == OHOS::GSERROR_OK) {
@@ -5354,5 +5356,428 @@ HWTEST_F(ProducerSurfaceTest, ScreenInfo003, TestSize.Level0)
     float angleGet = 0.0f;
     ret = surface_->GetScreenInfo(currentFrameRectGet, originalRectGet, angleGet);
     ASSERT_EQ(ret, OHOS::GSERROR_INVALID_ARGUMENTS);
+}
+
+// Named constants for the local-wait test cases below.
+constexpr int32_t LOCAL_WAIT_TEST_REQUEST_TIMEOUT_MS = 2000; // waiter timeout on success-path cases
+constexpr int32_t LOCAL_WAIT_TEST_TIMEDOUT_REQUEST_MS = 300; // short timeout keeping the case fast
+constexpr int32_t LOCAL_WAIT_TEST_WAKEUP_DELAY_MS = 300; // sleep before the consumer releases
+constexpr int32_t LOCAL_WAIT_TEST_SERIAL_TIMEOUT_MS = 1000; // first request timeout in serial cases
+constexpr int32_t LOCAL_WAIT_TEST_MIN_BLOCKED_MS = 400; // blocking lower bound behind the first dequeue
+constexpr int32_t LOCAL_WAIT_TEST_TIMEOUT_MIN_ELAPSED_MS = 250; // the timed-out request really waited
+constexpr int32_t LOCAL_WAIT_TEST_TIMEOUT_MAX_ELAPSED_MS = 1500; // blocking stays within the deadline bound
+constexpr int32_t LOCAL_WAIT_TEST_FAST_MAX_ELAPSED_MS = 1000; // upper bound for no-wait paths
+constexpr int32_t LOCAL_WAIT_TEST_SHORT_MIN_ELAPSED_MS = 80; // server-side wait covered the whole timeout
+constexpr uint32_t LOCAL_WAIT_TEST_QUEUE_SIZE = 1; // single-buffer queue forcing full-queue waits
+constexpr int32_t LOCAL_WAIT_TEST_INVALID_FENCE_FD = -1; // same fd value as SyncFence::InvalidFence
+constexpr int32_t LOCAL_WAIT_TEST_BUFFER_WIDTH = 0x100;
+constexpr int32_t LOCAL_WAIT_TEST_BUFFER_HEIGHT = 0x100;
+constexpr int32_t LOCAL_WAIT_TEST_STRIDE_ALIGNMENT = 0x8;
+
+// Occupy the only buffer of a size-1 queue so that later requests must wait.
+template<typename SurfaceT>
+static void OccupyQueueWithOneBuffer(sptr<SurfaceT> &pSurfaceTmp)
+{
+    sptr<SurfaceBuffer> occupyBuffer = nullptr;
+    sptr<SyncFence> occupyFence = SyncFence::INVALID_FENCE;
+    BufferRequestConfig occupyConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = 0,
+    };
+    ASSERT_EQ(pSurfaceTmp->RequestBuffer(occupyBuffer, occupyFence, occupyConfig), OHOS::GSERROR_OK);
+    BufferFlushConfig occupyFlushConfig = {
+        .damage = {
+            .w = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+            .h = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        },
+    };
+    ASSERT_EQ(pSurfaceTmp->FlushBuffer(occupyBuffer, occupyFence, occupyFlushConfig), OHOS::GSERROR_OK);
+}
+
+/*
+* Function: RequestBuffer with local wait
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer of a size-1 queue
+*                  2. request with timeout>0 on another thread, it enters local wait
+*                  3. consumer releases the buffer, the waiter is woken up and gets the buffer
+*/
+HWTEST_F(ProducerSurfaceTest, RequestBufferLocalWait001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<Surface> pSurfaceTmp = Surface::CreateSurfaceAsProducer(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig waitConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_REQUEST_TIMEOUT_MS,
+    };
+    GSError waitRet = OHOS::GSERROR_OK;
+    sptr<SurfaceBuffer> waitBuffer = nullptr;
+    sptr<SyncFence> waitFence = SyncFence::INVALID_FENCE;
+    std::thread waitThread([&pSurfaceTmp, &waitRet, &waitBuffer, &waitFence, &waitConfig]() {
+        waitRet = pSurfaceTmp->RequestBuffer(waitBuffer, waitFence, waitConfig);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(LOCAL_WAIT_TEST_WAKEUP_DELAY_MS));
+
+    sptr<SurfaceBuffer> acquireBuffer = nullptr;
+    int32_t acquireFence = LOCAL_WAIT_TEST_INVALID_FENCE_FD;
+    ASSERT_EQ(cSurfTmp->AcquireBuffer(acquireBuffer, acquireFence, timestamp, damage), OHOS::GSERROR_OK);
+    ASSERT_EQ(cSurfTmp->ReleaseBuffer(acquireBuffer, LOCAL_WAIT_TEST_INVALID_FENCE_FD), OHOS::GSERROR_OK);
+
+    waitThread.join();
+    ASSERT_EQ(waitRet, OHOS::GSERROR_OK);
+    ASSERT_NE(waitBuffer, nullptr);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: RequestBuffer with local wait timeout bound
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer and never release it
+*                  2. request with timeout=300ms and measure the blocking time
+*                  3. ret is GSERROR_NO_BUFFER and the total time stays within the deadline bound
+*/
+HWTEST_F(ProducerSurfaceTest, RequestBufferLocalWaitTimeout001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<Surface> pSurfaceTmp = Surface::CreateSurfaceAsProducer(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig waitConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_TIMEDOUT_REQUEST_MS,
+    };
+    sptr<SurfaceBuffer> waitBuffer = nullptr;
+    sptr<SyncFence> waitFence = SyncFence::INVALID_FENCE;
+    auto startTime = std::chrono::steady_clock::now();
+    GSError ret = pSurfaceTmp->RequestBuffer(waitBuffer, waitFence, waitConfig);
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - startTime).count();
+    ASSERT_EQ(ret, OHOS::GSERROR_NO_BUFFER);
+    // really waited for (almost) the whole timeout
+    EXPECT_GE(elapsed, LOCAL_WAIT_TEST_TIMEOUT_MIN_ELAPSED_MS);
+    // total blocking stays within the deadline bound (no N x timeout)
+    EXPECT_LT(elapsed, LOCAL_WAIT_TEST_TIMEOUT_MAX_ELAPSED_MS);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: RequestBuffer noblock mode skips local wait
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. set noblock mode on the producer surface
+*                  2. occupy the only buffer, request with timeout>0
+*                  3. returns NO_BUFFER immediately without entering local wait
+*/
+HWTEST_F(ProducerSurfaceTest, RequestBufferLocalWaitNoblock001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<Surface> pSurfaceTmp = Surface::CreateSurfaceAsProducer(producerTmp);
+    ASSERT_EQ(pSurfaceTmp->SetRequestBufferNoblockMode(true), OHOS::GSERROR_OK);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig waitConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_REQUEST_TIMEOUT_MS,
+    };
+    sptr<SurfaceBuffer> waitBuffer = nullptr;
+    sptr<SyncFence> waitFence = SyncFence::INVALID_FENCE;
+    auto startTime = std::chrono::steady_clock::now();
+    GSError ret = pSurfaceTmp->RequestBuffer(waitBuffer, waitFence, waitConfig);
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - startTime).count();
+    ASSERT_EQ(ret, OHOS::GSERROR_NO_BUFFER);
+    // no local wait in noblock mode
+    EXPECT_LT(elapsed, LOCAL_WAIT_TEST_FAST_MAX_ELAPSED_MS);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: RequestAndDetachBuffer with local wait
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer of a size-1 queue
+*                  2. RequestAndDetachBuffer with timeout>0 on another thread
+*                  3. consumer releases the buffer, the waiter gets and detaches it
+*/
+HWTEST_F(ProducerSurfaceTest, RequestAndDetachBufferLocalWait001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<Surface> pSurfaceTmp = Surface::CreateSurfaceAsProducer(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig waitConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_REQUEST_TIMEOUT_MS,
+    };
+    GSError waitRet = OHOS::GSERROR_OK;
+    sptr<SurfaceBuffer> waitBuffer = nullptr;
+    sptr<SyncFence> waitFence = SyncFence::INVALID_FENCE;
+    std::thread waitThread([&pSurfaceTmp, &waitRet, &waitBuffer, &waitFence, &waitConfig]() {
+        waitRet = pSurfaceTmp->RequestAndDetachBuffer(waitBuffer, waitFence, waitConfig);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(LOCAL_WAIT_TEST_WAKEUP_DELAY_MS));
+
+    sptr<SurfaceBuffer> acquireBuffer = nullptr;
+    int32_t acquireFence = LOCAL_WAIT_TEST_INVALID_FENCE_FD;
+    ASSERT_EQ(cSurfTmp->AcquireBuffer(acquireBuffer, acquireFence, timestamp, damage), OHOS::GSERROR_OK);
+    ASSERT_EQ(cSurfTmp->ReleaseBuffer(acquireBuffer, LOCAL_WAIT_TEST_INVALID_FENCE_FD), OHOS::GSERROR_OK);
+
+    waitThread.join();
+    ASSERT_EQ(waitRet, OHOS::GSERROR_OK);
+    ASSERT_NE(waitBuffer, nullptr);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: RequestBuffer local wait silent watchdog
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer and never release it (notify chain is silent)
+*                  2. run two timed-out requests, each waits the full timeout silently
+*                  3. the second silent timeout resets the capability cache so the next
+*                     request re-registers the wait listener (self-healing loop)
+*/
+HWTEST_F(ProducerSurfaceTest, RequestBufferLocalWaitSilentWatchdog001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<ProducerSurface> pSurfaceTmp = new ProducerSurface(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig waitConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_TIMEDOUT_REQUEST_MS,
+    };
+    sptr<SurfaceBuffer> waitBuffer = nullptr;
+    sptr<SyncFence> waitFence = SyncFence::INVALID_FENCE;
+
+    // First silent timeout: counter increments but the cache stays settled.
+    ASSERT_EQ(pSurfaceTmp->RequestBuffer(waitBuffer, waitFence, waitConfig), OHOS::GSERROR_NO_BUFFER);
+    ASSERT_TRUE(pSurfaceTmp->requestNotifyChecked_);
+    ASSERT_TRUE(pSurfaceTmp->requestNotifyUsable_);
+
+    // Second silent timeout: watchdog resets the capability cache (re-register on next request).
+    ASSERT_EQ(pSurfaceTmp->RequestBuffer(waitBuffer, waitFence, waitConfig), OHOS::GSERROR_NO_BUFFER);
+    ASSERT_FALSE(pSurfaceTmp->requestNotifyChecked_);
+    ASSERT_FALSE(pSurfaceTmp->requestNotifyUsable_);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: RequestBuffer short timeout grading (server-side wait)
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer and never release it
+*                  2. request with timeout=100 (<= LOCAL_WAIT_MIN_TIMEOUT)
+*                  3. the request is served by a server-side wait: no local-wait registration,
+*                     blocking lasts the whole timeout, no listener registered
+*/
+HWTEST_F(ProducerSurfaceTest, RequestBufferLocalWaitShortTimeout001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<ProducerSurface> pSurfaceTmp = new ProducerSurface(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig waitConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_MIN_TIMEOUT,
+    };
+    sptr<SurfaceBuffer> waitBuffer = nullptr;
+    sptr<SyncFence> waitFence = SyncFence::INVALID_FENCE;
+    auto startTime = std::chrono::steady_clock::now();
+    GSError ret = pSurfaceTmp->RequestBuffer(waitBuffer, waitFence, waitConfig);
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - startTime).count();
+    ASSERT_EQ(ret, OHOS::GSERROR_NO_BUFFER);
+    // server-side wait_for blocked for the whole timeout
+    EXPECT_GE(elapsed, LOCAL_WAIT_TEST_SHORT_MIN_ELAPSED_MS);
+    EXPECT_LT(elapsed, LOCAL_WAIT_TEST_FAST_MAX_ELAPSED_MS);
+    EXPECT_FALSE(pSurfaceTmp->requestNotifyChecked_); // short timeout never enters local wait
+    EXPECT_EQ(pSurfaceTmp->waitNotifyGen_, 0u); // no notify ever received
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: RequestBuffer single-in-flight serialization
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer; thread A requests with timeout=1000 (enters wait)
+*                  2. after 300ms the main thread requests with timeout=0
+*                  3. the surface mutex is held for the whole local wait, so the second dequeue
+*                     is blocked until thread A finishes: it returns only after ~700ms more
+*/
+HWTEST_F(ProducerSurfaceTest, RequestBufferInFlightSerial001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<Surface> pSurfaceTmp = Surface::CreateSurfaceAsProducer(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig blockConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_SERIAL_TIMEOUT_MS,
+    };
+    BufferRequestConfig probeConfig = blockConfig;
+    probeConfig.timeout = 0;
+
+    GSError firstRet = OHOS::GSERROR_OK;
+    sptr<SurfaceBuffer> firstBuffer = nullptr;
+    sptr<SyncFence> firstFence = SyncFence::INVALID_FENCE;
+    std::thread firstThread([&pSurfaceTmp, &firstRet, &firstBuffer, &firstFence, &blockConfig]() {
+        firstRet = pSurfaceTmp->RequestBuffer(firstBuffer, firstFence, blockConfig);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(LOCAL_WAIT_TEST_WAKEUP_DELAY_MS));
+
+    sptr<SurfaceBuffer> probeBuffer = nullptr;
+    sptr<SyncFence> probeFence = SyncFence::INVALID_FENCE;
+    auto probeStart = std::chrono::steady_clock::now();
+    GSError probeRet = pSurfaceTmp->RequestBuffer(probeBuffer, probeFence, probeConfig);
+    auto probeElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - probeStart).count();
+
+    firstThread.join();
+    ASSERT_EQ(firstRet, OHOS::GSERROR_NO_BUFFER);
+    ASSERT_EQ(probeRet, OHOS::GSERROR_NO_BUFFER);
+    // blocked on the surface mutex behind the first request
+    EXPECT_GE(probeElapsed, LOCAL_WAIT_TEST_MIN_BLOCKED_MS);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
+}
+
+/*
+* Function: ProducerSurfaceLockBuffer single-in-flight serialization
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. occupy the only buffer; thread A requests with timeout=1000 (enters wait)
+*                  2. after 300ms the main thread calls ProducerSurfaceLockBuffer with timeout=0
+*                  3. the lock dequeue is blocked on the surface mutex until thread A finishes,
+*                     then fails fast
+*/
+HWTEST_F(ProducerSurfaceTest, LockBufferInFlightSerial001, TestSize.Level1)
+{
+    sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
+    sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
+    cSurfTmp->RegisterConsumerListener(listenerTmp);
+    ASSERT_EQ(cSurfTmp->SetQueueSize(LOCAL_WAIT_TEST_QUEUE_SIZE), OHOS::GSERROR_OK);
+    sptr<IBufferProducer> producerTmp = cSurfTmp->GetProducer();
+    sptr<ProducerSurface> pSurfaceTmp = new ProducerSurface(producerTmp);
+    OccupyQueueWithOneBuffer(pSurfaceTmp);
+
+    BufferRequestConfig blockConfig = {
+        .width = LOCAL_WAIT_TEST_BUFFER_WIDTH,
+        .height = LOCAL_WAIT_TEST_BUFFER_HEIGHT,
+        .strideAlignment = LOCAL_WAIT_TEST_STRIDE_ALIGNMENT,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = LOCAL_WAIT_TEST_SERIAL_TIMEOUT_MS,
+    };
+    BufferRequestConfig lockConfig = blockConfig;
+    lockConfig.timeout = 0;
+
+    GSError firstRet = OHOS::GSERROR_OK;
+    sptr<SurfaceBuffer> firstBuffer = nullptr;
+    sptr<SyncFence> firstFence = SyncFence::INVALID_FENCE;
+    std::thread firstThread([&pSurfaceTmp, &firstRet, &firstBuffer, &firstFence, &blockConfig]() {
+        firstRet = pSurfaceTmp->RequestBuffer(firstBuffer, firstFence, blockConfig);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(LOCAL_WAIT_TEST_WAKEUP_DELAY_MS));
+
+    sptr<SurfaceBuffer> lockBuffer = nullptr;
+    Region lockRegion = {};
+    auto lockStart = std::chrono::steady_clock::now();
+    GSError lockRet = pSurfaceTmp->ProducerSurfaceLockBuffer(lockConfig, lockRegion, lockBuffer);
+    auto lockElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - lockStart).count();
+
+    firstThread.join();
+    ASSERT_EQ(firstRet, OHOS::GSERROR_NO_BUFFER);
+    ASSERT_NE(lockRet, OHOS::GSERROR_OK); // queue is still full: the fast lock fails
+    // but only after being blocked behind the first dequeue
+    EXPECT_GE(lockElapsed, LOCAL_WAIT_TEST_MIN_BLOCKED_MS);
+
+    pSurfaceTmp = nullptr;
+    producerTmp = nullptr;
 }
 }

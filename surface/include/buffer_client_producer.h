@@ -137,6 +137,7 @@ public:
     GSError GetVideoDimensionType(VideoDimType &videoDimType) override;
     GSError SetScreenInfo(const Rect &currentFrameRect, const Rect &originalRect, float angle) override;
     GSError GetScreenInfo(Rect &currentFrameRect, Rect &originalRect, float &angle) override;
+    GSError RegisterWaitListener(sptr<IProducerListener> listener) override;
 
 private:
     GSError MessageVariables(MessageParcel &arg);

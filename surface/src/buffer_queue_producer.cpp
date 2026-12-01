@@ -38,6 +38,18 @@ namespace OHOS {
 namespace {
 constexpr int32_t BUFFER_MATRIX_SIZE = 16;
 constexpr uint64_t MAXIMUM_INVALID_ID = std::numeric_limits<uint64_t>::max();
+
+// Bounded server-side wait for remote dequeues that opted into the local-wait
+// mechanism: absorb short full-queue gaps (a few ms under high load, consumer a
+// beat behind the producer) inside one IPC round instead of a NO_BUFFER +
+// notify + retry cycle. Long waits still fall back to the notify mechanism.
+constexpr int32_t REMOTE_DEQUEUE_SERVER_WAIT_MS = 10;
+
+inline void ClampRemoteDequeueTimeout(BufferRequestConfig &config)
+{
+    config.timeout = config.timeout < REMOTE_DEQUEUE_SERVER_WAIT_MS
+        ? config.timeout : REMOTE_DEQUEUE_SERVER_WAIT_MS;
+}
 } // namespace
 
 const std::map<uint32_t, std::function<int32_t(BufferQueueProducer *that, MessageParcel &arguments,
@@ -118,6 +130,7 @@ const std::map<uint32_t, std::function<int32_t(BufferQueueProducer *that, Messag
     BUFFER_PRODUCER_API_FUNC_PAIR(BUFFER_PRODUCER_SET_TUNNEL_LAYER_INFO, SetTunnelLayerInfoRemote),
     BUFFER_PRODUCER_API_FUNC_PAIR(BUFFER_PRODUCER_SET_SINGLE_BUFFER_MODE, SetSingleBufferModeRemote),
     BUFFER_PRODUCER_API_FUNC_PAIR(BUFFER_PRODUCER_CLEAN_RELEASED_BUFFERS, CleanReleasedBuffersRemote),
+    BUFFER_PRODUCER_API_FUNC_PAIR(BUFFER_PRODUCER_REGISTER_WAIT_LISTENER, RegisterWaitListenerRemote),
 };
 
 BufferQueueProducer::BufferQueueProducer(sptr<BufferQueue> bufferQueue)
@@ -203,8 +216,12 @@ int32_t BufferQueueProducer::RequestBufferRemote(MessageParcel &arguments, Messa
     if (!ReadRequestConfig(arguments, config)) {
         return GSERROR_BINDER;
     }
+    bool willWaitNotify = config.timeout > LOCAL_WAIT_MIN_TIMEOUT;
+    if (willWaitNotify) {
+        ClampRemoteDequeueTimeout(config);
+    }
 
-    GSError sRet = RequestBuffer(config, bedataimpl, retval);
+    GSError sRet = RequestBufferInner(config, bedataimpl, retval, willWaitNotify);
     if (!reply.WriteInt32(sRet)) {
         return IPC_STUB_WRITE_PARCEL_ERR;
     }
@@ -224,6 +241,24 @@ int32_t BufferQueueProducer::RequestBufferRemote(MessageParcel &arguments, Messa
         Rosen::FrameReport::GetInstance().SetDequeueBufferTime(name_, (endTimeNs - startTimeNs));
     }
 
+    return ERR_NONE;
+}
+
+int32_t BufferQueueProducer::RegisterWaitListenerRemote(MessageParcel &arguments,
+    MessageParcel &reply, MessageOption &option)
+{
+    sptr<IRemoteObject> listenerObject = arguments.ReadRemoteObject();
+    if (listenerObject == nullptr) {
+        return reply.WriteInt32(GSERROR_INVALID_ARGUMENTS) ? ERR_NONE : IPC_STUB_WRITE_PARCEL_ERR;
+    }
+    sptr<IProducerListener> listener = iface_cast<IProducerListener>(listenerObject);
+    if (listener == nullptr) {
+        return reply.WriteInt32(GSERROR_INVALID_ARGUMENTS) ? ERR_NONE : IPC_STUB_WRITE_PARCEL_ERR;
+    }
+    GSError sRet = RegisterWaitListener(listener);
+    if (!reply.WriteInt32(sRet)) {
+        return IPC_STUB_WRITE_PARCEL_ERR;
+    }
     return ERR_NONE;
 }
 
@@ -1358,8 +1393,12 @@ int32_t BufferQueueProducer::RequestAndDetachBufferRemote(MessageParcel &argumen
     if (!ReadRequestConfig(arguments, config)) {
         return GSERROR_BINDER;
     }
+    bool willWaitNotify = config.timeout > LOCAL_WAIT_MIN_TIMEOUT;
+    if (willWaitNotify) {
+        ClampRemoteDequeueTimeout(config);
+    }
 
-    GSError sRet = RequestAndDetachBuffer(config, bedataimpl, retval);
+    GSError sRet = RequestAndDetachBufferInner(config, bedataimpl, retval, willWaitNotify);
     if (!reply.WriteInt32(sRet)) {
         return IPC_STUB_WRITE_PARCEL_ERR;
     }
@@ -1518,8 +1557,8 @@ int32_t BufferQueueProducer::SetAlphaTypeRemote(MessageParcel &arguments,
     return ERR_NONE;
 }
 
-GSError BufferQueueProducer::RequestAndDetachBuffer(const BufferRequestConfig& config, sptr<BufferExtraData>& bedata,
-    RequestBufferReturnValue& retval)
+GSError BufferQueueProducer::RequestAndDetachBufferInner(const BufferRequestConfig& config,
+    sptr<BufferExtraData>& bedata, RequestBufferReturnValue& retval, bool willWaitNotify)
 {
     if (bufferQueue_ == nullptr) {
         return SURFACE_ERROR_UNKOWN;
@@ -1531,7 +1570,13 @@ GSError BufferQueueProducer::RequestAndDetachBuffer(const BufferRequestConfig& c
         return ret;
     }
     retval.isConnected = true;
-    return bufferQueue_->RequestAndDetachBuffer(config, bedata, retval);
+    return bufferQueue_->RequestAndDetachBuffer(config, bedata, retval, willWaitNotify);
+}
+
+GSError BufferQueueProducer::RequestAndDetachBuffer(const BufferRequestConfig& config, sptr<BufferExtraData>& bedata,
+    RequestBufferReturnValue& retval)
+{
+    return RequestAndDetachBufferInner(config, bedata, retval, config.timeout > LOCAL_WAIT_MIN_TIMEOUT);
 }
 
 GSError BufferQueueProducer::AttachAndFlushBuffer(sptr<SurfaceBuffer>& buffer, sptr<BufferExtraData>& bedata,
@@ -1591,8 +1636,8 @@ GSError BufferQueueProducer::ReleaseLastFlushedBuffer(uint32_t sequence)
     return bufferQueue_->ReleaseLastFlushedBuffer(sequence);
 }
 
-GSError BufferQueueProducer::RequestBuffer(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
-                                           RequestBufferReturnValue &retval)
+GSError BufferQueueProducer::RequestBufferInner(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
+    RequestBufferReturnValue &retval, bool willWaitNotify)
 {
     if (bufferQueue_ == nullptr) {
         return SURFACE_ERROR_UNKOWN;
@@ -1604,7 +1649,28 @@ GSError BufferQueueProducer::RequestBuffer(const BufferRequestConfig &config, sp
         return ret;
     }
     retval.isConnected = true;
-    return bufferQueue_->RequestBuffer(config, bedata, retval);
+    return bufferQueue_->RequestBuffer(config, bedata, retval, willWaitNotify);
+}
+
+GSError BufferQueueProducer::RequestBuffer(const BufferRequestConfig &config, sptr<BufferExtraData> &bedata,
+                                           RequestBufferReturnValue &retval)
+{
+    return RequestBufferInner(config, bedata, retval, config.timeout > LOCAL_WAIT_MIN_TIMEOUT);
+}
+
+GSError BufferQueueProducer::RegisterWaitListener(sptr<IProducerListener> listener)
+{
+    if (bufferQueue_ == nullptr || listener == nullptr) {
+        return SURFACE_ERROR_UNKOWN;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto callingPid = GetCallingPid();
+    if (connectedPid_ != 0 && connectedPid_ != callingPid) {
+        BLOGW("register wait listener rejected, connected by: %{public}d, request by: %{public}d, "
+            "uniqueId: %{public}" PRIu64 ".", connectedPid_, callingPid, uniqueId_);
+        return SURFACE_ERROR_CONSUMER_IS_CONNECTED;
+    }
+    return bufferQueue_->RegisterWaitListener(listener, callingPid);
 }
 
 GSError BufferQueueProducer::RequestBuffers(const BufferRequestConfig &config,
@@ -2038,7 +2104,11 @@ GSError BufferQueueProducer::Connect()
             uniqueId_);
         return GSERROR_CONSUMER_DISCONNECTED;
     }
+    bool pidChanged = (connectedPid_ != callingPid);
     SetConnectedPidLocked(callingPid);
+    if (pidChanged) {
+        bufferQueue_->PruneWaitListenersExceptPid(callingPid);
+    }
     return SURFACE_ERROR_OK;
 }
 
@@ -2264,6 +2334,7 @@ void BufferQueueProducer::OnBufferProducerRemoteDied()
         }
         SetConnectedPidLocked(0);
     }
+    bufferQueue_->ClearWaitListeners();
     bufferQueue_->CleanCache(false, nullptr);
 }
 
