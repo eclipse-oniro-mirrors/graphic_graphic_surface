@@ -33,7 +33,7 @@ ohos_unittest("frame_report_test") {
   deps = [
     ":frame_report_test_common",
     "$graphic_surface_root/surface:surface",
-    "$graphic_surface_root/sync_fence:sync_fence_static"
+    "$graphic_surface_root/sync_fence:sync_fence"
   ]
   include_dirs = [
     "$graphic_surface_root/interfaces/inner_api/utils",
