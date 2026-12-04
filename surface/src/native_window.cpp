@@ -557,7 +557,7 @@ static void HandleNativeWindowGetScreenInfo(OHNativeWindow *window, va_list args
     }
     OHOS::Rect currentFrame = {0, 0, 0, 0};
     OHOS::Rect original = {0, 0, 0, 0};
-    float angleValue = 0.0f;
+    float angleValue = -1.0f;
     GSError ret = window->surface->GetScreenInfo(currentFrame, original, angleValue);
     if (ret != GSERROR_OK) {
         BLOGE("GetScreenInfo failed, ret: %{public}d", ret);

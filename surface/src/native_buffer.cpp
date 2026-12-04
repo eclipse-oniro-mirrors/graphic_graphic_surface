@@ -582,7 +582,7 @@ int32_t OH_NativeBuffer_GetScreenInfo(OH_NativeBuffer *buffer,
     }
     OHOS::Rect currentFrame = {0, 0, 0, 0};
     OHOS::Rect original = {0, 0, 0, 0};
-    float angleValue = 0.0f;
+    float angleValue = -1.0f;
     sfbuffer->GetSurfaceBufferScreenInfo(currentFrame, original, angleValue);
     currentFrameRect->x = currentFrame.x;
     currentFrameRect->y = currentFrame.y;

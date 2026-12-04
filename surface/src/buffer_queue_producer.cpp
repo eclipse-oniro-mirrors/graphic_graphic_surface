@@ -946,7 +946,7 @@ int32_t BufferQueueProducer::SetScreenInfoRemote(MessageParcel &arguments, Messa
 {
     Rect currentFrameRect = {0, 0, 0, 0};
     Rect originalRect = {0, 0, 0, 0};
-    float angle = 0.0f;
+    float angle = -1.0f;
     if (!arguments.ReadInt32(currentFrameRect.x) || !arguments.ReadInt32(currentFrameRect.y) ||
         !arguments.ReadInt32(currentFrameRect.w) || !arguments.ReadInt32(currentFrameRect.h) ||
         !arguments.ReadInt32(originalRect.x) || !arguments.ReadInt32(originalRect.y) ||
@@ -966,7 +966,7 @@ int32_t BufferQueueProducer::GetScreenInfoRemote(MessageParcel &arguments, Messa
 {
     Rect currentFrameRect = {0, 0, 0, 0};
     Rect originalRect = {0, 0, 0, 0};
-    float angle = 0.0f;
+    float angle = -1.0f;
     GSError ret = GetScreenInfo(currentFrameRect, originalRect, angle);
     if (ret != GSERROR_OK) {
         if (!reply.WriteInt32(static_cast<int32_t>(ret))) {
@@ -2120,7 +2120,7 @@ GSError BufferQueueProducer::GetScreenInfo(Rect &currentFrameRect, Rect &origina
     if (bufferQueue_ == nullptr) {
         currentFrameRect = {0, 0, 0, 0};
         originalRect = {0, 0, 0, 0};
-        angle = 0.0f;
+        angle = -1.0f;
         return GSERROR_INVALID_ARGUMENTS;
     }
     return bufferQueue_->GetScreenInfo(currentFrameRect, originalRect, angle);
