@@ -410,18 +410,25 @@ int32_t OH_NativeBuffer_IsSupported(OH_NativeBuffer_Config config, bool* isSuppo
 int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr, OH_NativeBuffer_Config* config);
 
 /**
- * @brief wait for transform.
+ * @brief Obtains the per-frame screen information recorded on an {@link OH_NativeBuffer}.
+ *
+ * The screen information is set by the producer on the window that generates the buffer:
+ * it is written through the {@link OH_NATIVEWINDOW_SET_SCREEN_INFO} operation code of the
+ * {@link OH_NativeWindow_NativeWindowHandleOpt} interface, and is attached to the
+ * corresponding buffer when {@link OH_NativeWindow_NativeWindowFlushBuffer} is called.
  *
  * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
- * @param nwbuffer Indicates the pointer to an <b>OHNativeWindowBuffer</b> instance
- *                 acquired from the consumer (e.g. via
- *                 <b>OH_NativeImage_AcquireNativeWindowBuffer</b>).
- * @param currentFrameRect Indicates the current-frame rect stamped at flush time.
- * @param originalRect Indicates the original-in-screen rect stamped at flush time.
- * @param angle Indicates the free-form rotation angle in degrees.
- * @return {@link NATIVE_ERROR_OK} 0 - Success.
- * {@link NATIVE_ERROR_INVALID_ARGUMENTS} 40001000 - buffer, currentFrameRect,
- * originalRect or angle is NULL, or buffer is not a valid <b>OHNativeWindowBuffer</b>.
+ * @param buffer [in] Pointer to an {@link OH_NativeBuffer} structure.
+ * @param currentFrameRect [out] Pointer to an {@link OH_NativeBuffer_ScreenInfoRect} structure,
+ *     used to return the offset and size of the current frame in the screen coordinate system.
+ * @param originalRect [out] Pointer to an {@link OH_NativeBuffer_ScreenInfoRect} structure,
+ *     used to return the offset and size of the original picture of the buffer in the
+ *     screen coordinate system.
+ * @param angle [out] Used to return the rotation angle of the current frame relative to the
+ *     original picture, in degrees (°).
+ * @return Returns {@link NATIVE_ERROR_OK} if the screen information is obtained successfully.<br>
+ *     Returns {@link NATIVE_ERROR_INVALID_ARGUMENTS} if buffer, currentFrameRect,
+ *     originalRect, or angle is NULL.
  * @since 26.1.0
  */
 int32_t OH_NativeBuffer_GetScreenInfo(OH_NativeBuffer *buffer,

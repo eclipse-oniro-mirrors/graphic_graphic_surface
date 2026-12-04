@@ -236,29 +236,32 @@ typedef struct OH_NativeBuffer_StaticMetadata {
 } OH_NativeBuffer_StaticMetadata;
 
 /**
- * @brief Describes a rectangle with int32_t coordinates and dimensions.
+ * @brief Rectangular area in the screen coordinate system, described by the coordinates of
+ * its top-left corner plus its width and height, in pixels (px).
  *
  * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
  * @since 26.1.0
  */
 typedef struct OH_NativeBuffer_ScreenInfoRect {
     /**
-     * @brief x offset in pixels
+     * @brief X coordinate of the rectangle. The coordinate origin is at the top-left corner
+     * of the screen, and the positive direction of the X axis is to the right.
      * @since 26.1.0
      */
     int32_t x;
     /**
-     * @brief y offset in pixels
+     * @brief Y coordinate of the rectangle. The coordinate origin is at the top-left corner
+     * of the screen, and the positive direction of the Y axis is downward.
      * @since 26.1.0
      */
     int32_t y;
     /**
-     * @brief width in pixels
+     * @brief Width of the rectangle.
      * @since 26.1.0
      */
     int32_t w;
     /**
-     * @brief height in pixels
+     * @brief Height of the rectangle.
      * @since 26.1.0
      */
     int32_t h;
