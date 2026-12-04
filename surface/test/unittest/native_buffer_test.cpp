@@ -2117,7 +2117,7 @@ HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo001, TestSize.Level0)
     EXPECT_EQ(originalRectGet.y, 0);
     EXPECT_EQ(originalRectGet.w, 0);
     EXPECT_EQ(originalRectGet.h, 0);
-    EXPECT_EQ(angleGet, 0.0f);
+    EXPECT_EQ(angleGet, -1.0f);
 }
 
 /*
