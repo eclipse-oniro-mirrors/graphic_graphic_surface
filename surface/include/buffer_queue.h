@@ -442,7 +442,7 @@ private:
     float sdrWhitePointBrightness_ = 0.0;
     Rect currentFrameRect_ = {0, 0, 0, 0};
     Rect originalRect_ = {0, 0, 0, 0};
-    float screenInfoAngle_ = 0.0f;
+    float screenInfoAngle_ = -1.0f;
     uint32_t acquireLastFlushedBufSequence_;
     int32_t globalAlpha_ = -1;
     // The default is false, where true indicates non blocking mode and false indicates blocking mode.
