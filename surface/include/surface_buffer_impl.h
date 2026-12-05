@@ -155,7 +155,7 @@ private:
     VideoDimType videoDimType_ = VideoDimType::VIDEO_DIM_TYPE_2D;
     Rect screenInfoCurrentFrameRect_ = {0, 0, 0, 0};
     Rect screenInfoOriginalRect_ = {0, 0, 0, 0};
-    float screenInfoAngle_ = -1.0;
+    float screenInfoAngle_ = -1.0f;
     int32_t surfaceBufferWidth_ = 0;
     int32_t surfaceBufferHeight_ = 0;
     mutable std::mutex mutex_;
