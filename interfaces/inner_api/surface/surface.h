@@ -790,10 +790,13 @@ public:
     }
     /**
      * @brief Set whether the producer is allowed to drop queued frames in no-block mode.
-     * The consumer declares this: only latest-wins consumers (which always prefer the
-     * newest buffer, e.g. SurfaceImage) should enable it. Consumers that acquire buffers
-     * by scheduled timestamps or in strict order should keep it disabled.
-     * @param canDrop True to allow the producer to recycle flushed-but-not-acquired buffers.
+     * When enabled and no free buffer is available, the producer recycles the newest
+     * flushed-but-not-acquired buffer (the back of the dirty list), so the most recent
+     * pending frame is dropped and the producer can keep producing without blocking.
+     * Only latest-wins consumers that tolerate frame dropping and just need the most
+     * recent rendered result (e.g. SurfaceImage) should enable it. Consumers that acquire
+     * buffers by scheduled timestamps or in strict order should keep it disabled.
+     * @param canDrop True to allow the producer to recycle the newest flushed-but-not-acquired buffer.
      * @return {@link GSERROR_OK} 0 - Success.
      *         {@link SURFACE_ERROR_NOT_SUPPORT} - Not supported by implementation.
      */

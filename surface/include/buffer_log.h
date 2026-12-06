@@ -18,6 +18,10 @@
 
 #include <hilog/log.h>
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+
 namespace OHOS {
 namespace {
 // The "0xD001401" is the domain ID for graphic module that alloted by the OS.
@@ -46,10 +50,9 @@ namespace {
 #define BLOGW(fmt, ...) B_CPRINTF(HILOG_WARN, fmt, ##__VA_ARGS__)
 #define BLOGE(fmt, ...) B_CPRINTF(HILOG_ERROR, fmt, ##__VA_ARGS__)
 
-// High-frequency logs: omit file name and line number to reduce log volume.
+// High-frequency logs: omit file name, line number and function name to reduce log volume.
 #define B_CPRINTF_NOLOC(func, fmt, ...) \
-    func(LOG_CORE, "<%{public}s>: " fmt, \
-        __func__, ##__VA_ARGS__)
+    func(LOG_CORE, fmt, ##__VA_ARGS__)
 
 #define BLOGD_NOLOC(fmt, ...) B_CPRINTF_NOLOC(HILOG_DEBUG, fmt, ##__VA_ARGS__)
 #define BLOGI_NOLOC(fmt, ...) B_CPRINTF_NOLOC(HILOG_INFO, fmt, ##__VA_ARGS__)
@@ -64,9 +67,9 @@ namespace {
 
 #define BLOGN_FAILURE_RET_NOLOC(ret)                                                   \
     do {                                                                               \
-        BLOGE_NOLOC("Fail ret: %{public}d, connectedPid_: %{public}u,"                 \
+        BLOGE_NOLOC("<%{public}s>: Fail ret: %{public}d, connectedPid_: %{public}u,"   \
             "uniqueId: %{public}" PRIu64 ".",                                          \
-            ret, connectedPid_, uniqueId_);                                            \
+            __func__, ret, connectedPid_, uniqueId_);                                  \
         return ret;                                                                    \
     } while (0)
 
@@ -78,5 +81,27 @@ namespace {
         }                                                \
     } while (0)
 } // namespace OHOS
+
+// Two-level expansion so __LINE__ is expanded to the call-site line number before pasting.
+#define BLOG_CONCAT_IMPL(a, b) a##b
+#define BLOG_CONCAT(a, b) BLOG_CONCAT_IMPL(a, b)
+
+#define BLOGW_LIMIT(format, ...)                                                                \
+    do {                                                                                        \
+        static constexpr uint64_t LOG_PRINT_INTERVAL_IN_SECOND = 5;                             \
+        static std::atomic<bool> BLOG_CONCAT(isFirst, __LINE__) = true;                         \
+        static std::atomic<uint64_t> BLOG_CONCAT(preTime, __LINE__) = static_cast<uint64_t>(    \
+            std::chrono::duration_cast<std::chrono::seconds>(                                   \
+                std::chrono::steady_clock::now().time_since_epoch()).count());                  \
+        uint64_t currTime = static_cast<uint64_t>(                                              \
+            std::chrono::duration_cast<std::chrono::seconds>(                                   \
+                std::chrono::steady_clock::now().time_since_epoch()).count());                  \
+        if ((currTime - BLOG_CONCAT(preTime, __LINE__) >= LOG_PRINT_INTERVAL_IN_SECOND) ||      \
+            BLOG_CONCAT(isFirst, __LINE__)) {                                                   \
+            BLOG_CONCAT(preTime, __LINE__) = currTime;                                          \
+            BLOG_CONCAT(isFirst, __LINE__) = false;                                             \
+            BLOGW_NOLOC(format, ##__VA_ARGS__);                                                 \
+        }                                                                                       \
+    } while (0)
 
 #endif // FRAMEWORKS_SURFACE_INCLUDE_BUFFER_LOG_H
