@@ -2872,6 +2872,29 @@ HWTEST_F(ConsumerSurfaceTest, SetIsPriorityAlloc001, TestSize.Level0)
     surface_->consumer_ = nullptr;
 }
 
+/*
+ * Function: SetProducerCanDrop
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. call SetProducerCanDrop and check ret
+ */
+HWTEST_F(ConsumerSurfaceTest, SetProducerCanDrop001, TestSize.Level0)
+{
+    surface_ = new ConsumerSurface("test");
+    ASSERT_NE(surface_, nullptr);
+    bool isProducerCanDrop = false;
+    // consumer_ is nullptr
+    surface_->consumer_ = nullptr;
+    surface_->SetProducerCanDrop(isProducerCanDrop);
+    // consumer_ is not nullptr
+    sptr<BufferQueue> queue = new BufferQueue("test");
+    surface_->consumer_ = new BufferQueueConsumer(queue);
+    surface_->SetProducerCanDrop(isProducerCanDrop);
+    queue = nullptr;
+    surface_->consumer_ = nullptr;
+}
+
 /**
  * Function: IsCached
  * Type: Function

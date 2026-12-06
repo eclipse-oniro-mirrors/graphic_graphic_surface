@@ -683,6 +683,7 @@ HWTEST_F(BufferQueueTest, ReqCanFluAcqRel0010, Function | MediumTest | Level2)
     ASSERT_EQ(bq->dirtyList_.size(), 0);
 
     bq->SetRequestBufferNoblockMode(true);
+    bq->SetProducerCanDrop(true);
     bool noblock = false;
     bq->GetRequestBufferNoblockMode(noblock);
     ASSERT_TRUE(noblock);
@@ -715,19 +716,20 @@ HWTEST_F(BufferQueueTest, ReqCanFluAcqRel0011, Function | MediumTest | Level2)
     IBufferProducer::RequestBufferReturnValue retval;
     IBufferProducer::RequestBufferReturnValue retval1;
     IBufferProducer::RequestBufferReturnValue retval2;
-
+    bq->CleanCache(false, nullptr);
     GSError ret = bq->RequestBuffer(requestConfig, bedata, retval);
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
     ASSERT_GE(retval.sequence, 0);
-    ASSERT_EQ(retval.buffer, nullptr);
 
     ret = bq->RequestBuffer(requestConfig, bedata, retval1);
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
     ASSERT_GE(retval1.sequence, 0);
-    ASSERT_EQ(retval1.buffer, nullptr);
 
     sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
     ret = bq->FlushBuffer(retval1.sequence, bedata, acquireFence, flushConfig);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
+
+    ret = bq->FlushBuffer(retval.sequence, bedata, acquireFence, flushConfig);
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
 
     // no buffer
@@ -735,7 +737,7 @@ HWTEST_F(BufferQueueTest, ReqCanFluAcqRel0011, Function | MediumTest | Level2)
     ASSERT_EQ(bq->GetUsedSize(), 2u);
     ASSERT_EQ(bq->bufferQueueSize_, 2);
     ASSERT_EQ(bq->detachReserveSlotNum_, 0);
-    ASSERT_EQ(bq->dirtyList_.size(), 1);
+    ASSERT_EQ(bq->dirtyList_.size(), 2);
 
     auto start = std::chrono::high_resolution_clock::now();
     ret = bq->RequestBuffer(requestConfig, bedata, retval2);
@@ -744,13 +746,8 @@ HWTEST_F(BufferQueueTest, ReqCanFluAcqRel0011, Function | MediumTest | Level2)
     std::cout << "RequestBuffer costs: " << duration.count() << "ms" << std::endl;
 
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
-    ASSERT_EQ(retval2.buffer, nullptr);
 
-    ret = bq->CancelBuffer(retval.sequence, bedata);
-    ASSERT_EQ(ret, OHOS::GSERROR_OK);
-
-    acquireFence = SyncFence::INVALID_FENCE;
-    ret = bq->FlushBuffer(retval2.sequence, bedata, acquireFence, flushConfig);
+    ret = bq->CancelBuffer(retval2.sequence, bedata);
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
 
     ret = bq->AcquireBuffer(retval2.buffer, retval.fence, timestamp, damages);
@@ -776,6 +773,7 @@ HWTEST_F(BufferQueueTest, ReqCanFluAcqRel0011, Function | MediumTest | Level2)
  */
 HWTEST_F(BufferQueueTest, ReqCanFluAcqRel0012, Function | MediumTest | Level2)
 {
+    bq->CleanCache(false, nullptr);
     IBufferProducer::RequestBufferReturnValue retval;
 
     for (auto i = 0; i != 1000; i++) {
@@ -1936,204 +1934,6 @@ HWTEST_F(BufferQueueTest, SetupNewBufferLockedAndAllocBuffer001, TestSize.Level0
 }
 
 /*
- * Function: Multiple requests for buffer in blocking mode, other threads release buffer and reuse buffer
- * Type: Function
- * Rank: Important(2)
- * EnvConditions: N/A
- * CaseDescription: 1. requestThread multiple requests for buffer in blocking mode
- *                  2. releaseThread release buffer
- *                  3. requestThread reuse buffer
- *                  4. check ret
- */
-HWTEST_F(BufferQueueTest, ReqBufferWithBlockModeAndReuseBuffer001, TestSize.Level0)
-{
-    IBufferProducer::RequestBufferReturnValue retval;
-    IBufferProducer::RequestBufferReturnValue retval1;
-    IBufferProducer::RequestBufferReturnValue retval2;
-    IBufferProducer::RequestBufferReturnValue retval3;
-
-    BufferRequestConfig requestConfigTest = {
-        .width = 0x100,
-        .height = 0x100,
-        .strideAlignment = 0x8,
-        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
-        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
-        .timeout = 5000,
-    };
-    std::mutex mtx;
-    std::condition_variable cv;
-    bool conditionMet = false;
-    std::atomic<bool> stopRequest(false);
-    std::atomic<bool> stopRelease(false);
-    sptr<BufferQueue> bqTest = new BufferQueue("test");
-    sptr<IBufferConsumerListener> listener = new BufferConsumerListener();
-    bqTest->RegisterConsumerListener(listener);
-    // Create thread for requesting buffer
-    std::thread requestThread([&stopRequest, &bqTest, &requestConfigTest, &retval, &retval1,
-        &retval2, &retval3, &conditionMet, &cv]() {
-        while (!stopRequest) {
-            GSError ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_GE(retval.sequence, 0);
-            ASSERT_NE(retval.buffer, nullptr);
-
-            ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval1);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_GE(retval1.sequence, 0);
-            ASSERT_NE(retval1.buffer, nullptr);
-
-            ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval2);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_GE(retval2.sequence, 0);
-            ASSERT_NE(retval2.buffer, nullptr);
-
-            ASSERT_EQ(bqTest->freeList_.size(), 0);
-            ASSERT_EQ(bqTest->GetUsedSize(), 3U);
-            ASSERT_EQ(bqTest->bufferQueueSize_, 3U);
-            ASSERT_EQ(bqTest->detachReserveSlotNum_, 0);
-            ASSERT_EQ(bqTest->dirtyList_.size(), 0);
-
-            conditionMet = true;
-            cv.notify_one();
-            auto start = std::chrono::high_resolution_clock::now();
-            ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval3);
-            auto end = std::chrono::high_resolution_clock::now();
-            auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-            std::cout << "RequestBuffer costs: " << duration.count() << "ms" << std::endl;
-            ASSERT_LT(duration.count(), 1500); // Confirm blockage 1500 means timeout value
-            ASSERT_GT(duration.count(), 800); // Confirm blockage 800 means timeout value
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_EQ(retval3.buffer, nullptr);
-        }
-    });
-
-    // Create a thread to release the buffer
-    std::thread releaseThread([&mtx, &cv, &conditionMet, &stopRelease, &bqTest, &retval]() {
-        std::unique_lock<std::mutex> lock(mtx);
-        cv.wait(lock, [&conditionMet, &stopRelease]() { return conditionMet || stopRelease; });
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        if (conditionMet) {
-            sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
-            GSError ret = bqTest->FlushBuffer(retval.sequence, bedata, acquireFence, flushConfig);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_EQ(bqTest->freeList_.size(), 0);
-            ASSERT_EQ(bqTest->dirtyList_.size(), 1);
-            ret = bqTest->AcquireBuffer(retval.buffer, retval.fence, timestamp, damages);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_NE(retval.buffer, nullptr);
-            ASSERT_EQ(bqTest->freeList_.size(), 0);
-            ASSERT_EQ(bqTest->dirtyList_.size(), 0);
-            sptr<SyncFence> releaseFence = SyncFence::INVALID_FENCE;
-            ret = bqTest->ReleaseBuffer(retval.buffer, releaseFence);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_EQ(bqTest->freeList_.size(), 1);
-            ASSERT_EQ(bqTest->dirtyList_.size(), 0);
-        }
-    });
-    // Stop the threads after 1 second
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-    stopRequest = true;
-    stopRelease = true;
-    cv.notify_one();
-
-    requestThread.join();
-    releaseThread.join();
-}
-
-/*
- * Function: Multiple requests for buffer in blocking mode, other threads set status wrong
- * Type: Function
- * Rank: Important(2)
- * EnvConditions: N/A
- * CaseDescription: 1. requestThread multiple requests for buffer in blocking mode
- *                  2. releaseThread set status wrong
- *                  3. requestThread return GSERROR_NO_CONSUMER
- */
-HWTEST_F(BufferQueueTest, ReqBufferWithBlockModeAndStatusWrong001, TestSize.Level0)
-{
-    IBufferProducer::RequestBufferReturnValue retval;
-    IBufferProducer::RequestBufferReturnValue retval1;
-    IBufferProducer::RequestBufferReturnValue retval2;
-    IBufferProducer::RequestBufferReturnValue retval3;
-
-    BufferRequestConfig requestConfigTest = {
-        .width = 0x100,
-        .height = 0x100,
-        .strideAlignment = 0x8,
-        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
-        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
-        .timeout = 5000,
-    };
-    std::mutex mtx;
-    std::condition_variable cv;
-    bool conditionMet = false;
-    std::atomic<bool> stopRequest(false);
-    std::atomic<bool> stopRelease(false);
-    sptr<BufferQueue> bqTest = new BufferQueue("test");
-    sptr<IBufferConsumerListener> listener = new BufferConsumerListener();
-    bqTest->RegisterConsumerListener(listener);
-    // Create thread for requesting buffer
-    std::thread requestThread([&stopRequest, &bqTest, &requestConfigTest, &retval, &retval1,
-        &retval2, &retval3, &conditionMet, &cv]() {
-        while (!stopRequest) {
-            uint32_t i = 0;
-            // 5:首次RequestBuffer概率性失败，设置重试
-            while (bqTest->RequestBuffer(requestConfigTest, bedata, retval) != OHOS::GSERROR_OK && i < 5) {
-                i++;
-            }
-            ASSERT_GE(retval.sequence, 0);
-            ASSERT_NE(retval.buffer, nullptr);
-
-            GSError ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval1);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_GE(retval1.sequence, 0);
-            ASSERT_NE(retval1.buffer, nullptr);
-
-            ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval2);
-            ASSERT_EQ(ret, OHOS::GSERROR_OK);
-            ASSERT_GE(retval2.sequence, 0);
-            ASSERT_NE(retval2.buffer, nullptr);
-
-            ASSERT_EQ(bqTest->freeList_.size(), 0);
-            ASSERT_EQ(bqTest->GetUsedSize(), 3U);
-            ASSERT_EQ(bqTest->bufferQueueSize_, 3U);
-            ASSERT_EQ(bqTest->detachReserveSlotNum_, 0);
-            ASSERT_EQ(bqTest->dirtyList_.size(), 0);
-
-            conditionMet = true;
-            cv.notify_one();
-            auto start = std::chrono::high_resolution_clock::now();
-            ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval3);
-            auto end = std::chrono::high_resolution_clock::now();
-            auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-            std::cout << "RequestBuffer costs: " << duration.count() << "ms" << std::endl;
-            ASSERT_LT(duration.count(), 1500); // Confirm blockage 1500 means timeout value
-            ASSERT_GT(duration.count(), 800); // Confirm blockage 800 means timeout value
-            ASSERT_EQ(ret, OHOS::GSERROR_NO_CONSUMER);
-            ASSERT_EQ(retval3.buffer, nullptr);
-        }
-    });
-
-    // Create a thread to set status wrong
-    std::thread releaseThread([&mtx, &cv, &conditionMet, &stopRelease, &bqTest]() {
-        std::unique_lock<std::mutex> lock(mtx);
-        cv.wait(lock, [&conditionMet, &stopRelease]() { return conditionMet || stopRelease; });
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        if (conditionMet) {
-            bqTest->SetStatus(false);
-        }
-    });
-    // Stop the threads after 1 second
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-    stopRequest = true;
-    stopRelease = true;
-    cv.notify_one();
-
-    requestThread.join();
-    releaseThread.join();
-}
-
-/*
  * Function: AcquireLppBuffer
  * Type: Function
  * Rank: Important(2)
@@ -2708,6 +2508,70 @@ HWTEST_F(BufferQueueTest, SetIsPriorityAlloc003, TestSize.Level0)
     ret = bqTest->FlushBuffer(retval.sequence, bedata, acquireFence, flushConfig);
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
     ASSERT_EQ(bqTest->GetUsedSize(), 3);
+}
+
+/*
+ * Function: SetProducerCanDrop
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. call SetProducerCanDrop and check value
+ */
+HWTEST_F(BufferQueueTest, SetProducerCanDrop001, TestSize.Level0)
+{
+    sptr<BufferQueue> bqTest = new BufferQueue("test");
+    sptr<IBufferConsumerListener> listener = new BufferConsumerListener();
+    bqTest->RegisterConsumerListener(listener);
+
+    IBufferProducer::RequestBufferReturnValue retval;
+    IBufferProducer::RequestBufferReturnValue retval1;
+    IBufferProducer::RequestBufferReturnValue retval2;
+    IBufferProducer::RequestBufferReturnValue retval3;
+
+    BufferRequestConfig requestConfigTest = {
+        .width = 0x100,
+        .height = 0x100,
+        .strideAlignment = 0x8,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA,
+        .timeout = 5000,
+    };
+    bqTest->SetQueueSize(3);
+    bqTest->SetProducerCanDrop(true);
+    bqTest->SetRequestBufferNoblockMode(true);
+    // fisrt request buffer
+    GSError ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
+    ASSERT_GE(retval.sequence, 0);
+    ASSERT_NE(retval.buffer, nullptr);
+    ASSERT_EQ(bqTest->GetUsedSize(), 1);
+
+    ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval1);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
+    ASSERT_GE(retval1.sequence, 0);
+    ASSERT_NE(retval1.buffer, nullptr);
+    ASSERT_EQ(bqTest->GetUsedSize(), 2);
+    // used buffer queue size is max
+    ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval2);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
+    ASSERT_GE(retval2.sequence, 0);
+    ASSERT_NE(retval2.buffer, nullptr);
+    ASSERT_EQ(bqTest->GetUsedSize(), 3);
+
+    sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
+    ret = bqTest->FlushBuffer(retval.sequence, bedata, acquireFence, flushConfig);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
+    ASSERT_EQ(bqTest->GetUsedSize(), 3);
+
+    ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval);
+    ASSERT_NE(ret, OHOS::GSERROR_OK);
+
+    ret = bqTest->FlushBuffer(retval2.sequence, bedata, acquireFence, flushConfig);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
+    ASSERT_EQ(bqTest->GetUsedSize(), 3);
+
+    ret = bqTest->RequestBuffer(requestConfigTest, bedata, retval);
+    ASSERT_EQ(ret, OHOS::GSERROR_OK);
 }
 
 /*

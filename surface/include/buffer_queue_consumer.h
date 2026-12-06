@@ -115,6 +115,7 @@ public:
      */
     GSError SetDropFrameLevel(int32_t level);
     SingleBufferMode GetAndResetSingleBufferMode();
+    GSError SetProducerCanDrop(bool canDrop);
 private:
     sptr<BufferQueue> bufferQueue_ = nullptr;
     std::string name_ = "not init";

@@ -73,6 +73,14 @@ GSError ConsumerSurface::Init()
     return GSERROR_OK;
 }
 
+GSError ConsumerSurface::SetProducerCanDrop(bool canDrop)
+{
+    if (consumer_ == nullptr) {
+        return GSERROR_NO_CONSUMER;
+    }
+    return consumer_->SetProducerCanDrop(canDrop);
+}
+
 bool ConsumerSurface::IsConsumer() const
 {
     return true;

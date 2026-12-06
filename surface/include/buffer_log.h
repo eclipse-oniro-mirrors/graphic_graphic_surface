@@ -46,9 +46,27 @@ namespace {
 #define BLOGW(fmt, ...) B_CPRINTF(HILOG_WARN, fmt, ##__VA_ARGS__)
 #define BLOGE(fmt, ...) B_CPRINTF(HILOG_ERROR, fmt, ##__VA_ARGS__)
 
+// High-frequency logs: omit file name and line number to reduce log volume.
+#define B_CPRINTF_NOLOC(func, fmt, ...) \
+    func(LOG_CORE, "<%{public}s>: " fmt, \
+        __func__, ##__VA_ARGS__)
+
+#define BLOGD_NOLOC(fmt, ...) B_CPRINTF_NOLOC(HILOG_DEBUG, fmt, ##__VA_ARGS__)
+#define BLOGI_NOLOC(fmt, ...) B_CPRINTF_NOLOC(HILOG_INFO, fmt, ##__VA_ARGS__)
+#define BLOGW_NOLOC(fmt, ...) B_CPRINTF_NOLOC(HILOG_WARN, fmt, ##__VA_ARGS__)
+#define BLOGE_NOLOC(fmt, ...) B_CPRINTF_NOLOC(HILOG_ERROR, fmt, ##__VA_ARGS__)
+
 #define BLOGN_FAILURE_RET(ret)                                                         \
     do {                                                                               \
         BLOGE("Fail ret: %{public}d, uniqueId: %{public}" PRIu64 ".", ret, uniqueId_); \
+        return ret;                                                                    \
+    } while (0)
+
+#define BLOGN_FAILURE_RET_NOLOC(ret)                                                   \
+    do {                                                                               \
+        BLOGE_NOLOC("Fail ret: %{public}d, connectedPid_: %{public}u,"                 \
+            "uniqueId: %{public}" PRIu64 ".",                                          \
+            ret, connectedPid_, uniqueId_);                                            \
         return ret;                                                                    \
     } while (0)
 

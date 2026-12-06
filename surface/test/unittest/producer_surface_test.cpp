@@ -3990,13 +3990,15 @@ HWTEST_F(ProducerSurfaceTest, ProducerSurfaceBlockRequestAndNoBlockRequest001, T
 *                     set mode is noblock then call RequestBuffer once after call FlushBuffer.
 *                  3. result: start calling RequestBuffer and return GSERROR_OK.
 *                     After call RequestBuffer return GSERROR_NO_BUFFER.
-*                     Final call RequestBuffer return GSERROR_OK.
+*                     Final call RequestBuffer return GSERROR_OK then GSERROR_NO_BUFFER,
+*                     and the remaining dirty buffer is still available for consumer AcquireBuffer.
 */
 HWTEST_F(ProducerSurfaceTest, ProducerSurfaceNoBlockRequestAndFlushBuffer001, TestSize.Level0)
 {
     sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
     sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
     cSurfTmp->RegisterConsumerListener(listenerTmp);
+    cSurfTmp->SetProducerCanDrop(true);
     sptr<IBufferProducer> producerTest = cSurfTmp->GetProducer();
     sptr<ProducerSurface> pSurfaceTmpTest = new ProducerSurface(producerTest);
     ASSERT_EQ(pSurfaceTmpTest->Init(), OHOS::GSERROR_OK);
@@ -4074,8 +4076,16 @@ HWTEST_F(ProducerSurfaceTest, ProducerSurfaceNoBlockRequestAndFlushBuffer001, Te
     std::cout << "RequestBuffer costs: " << duration.count() << "ms" << std::endl;
     ASSERT_LT(duration.count(), 5); // 确认非阻塞 5 means timeout value
     std::cout << "get buffer5: " << buffer5 << std::endl;
+    ASSERT_EQ(ret, OHOS::GSERROR_NO_BUFFER);
+    ASSERT_EQ(buffer5, nullptr);
+
+    int64_t timestampTmp = 0;
+    Rect damageTmp = {};
+    sptr<OHOS::SyncFence> fence;
+    ret = cSurfTmp->AcquireBuffer(buffer3, fence, timestampTmp, damageTmp);
+    std::cout << "get buffer3: " << buffer3 << std::endl;
     ASSERT_EQ(ret, OHOS::GSERROR_OK);
-    ASSERT_NE(buffer5, nullptr);
+    ASSERT_NE(buffer3, nullptr);
 }
 
 /*
@@ -4188,6 +4198,7 @@ HWTEST_F(ProducerSurfaceTest, ProducerSurfaceNoBlockRequestBufferLoopCallInterfa
     sptr<IConsumerSurface> cSurfTmp = IConsumerSurface::Create();
     sptr<IBufferConsumerListener> listenerTmp = new BufferConsumerListener();
     cSurfTmp->RegisterConsumerListener(listenerTmp);
+    cSurfTmp->SetProducerCanDrop(true);
     sptr<IBufferProducer> producerTest = cSurfTmp->GetProducer();
     sptr<ProducerSurface> pSurfaceTmpTest = new ProducerSurface(producerTest);
     ASSERT_EQ(pSurfaceTmpTest->Init(), OHOS::GSERROR_OK);
