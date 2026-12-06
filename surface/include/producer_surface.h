@@ -960,6 +960,8 @@ private:
 
     GSError RequestBufferLocked(sptr<SurfaceBuffer>& buffer,
         sptr<SyncFence>& fence, BufferRequestConfig& config);
+    GSError RequestBuffersLocked(std::vector<sptr<SurfaceBuffer>>& buffers,
+        std::vector<sptr<SyncFence>>& fences, BufferRequestConfig& config);
     bool CheckLocalWaitSupport();
     void OnRequestBufferNotify();
     GSError RequestBufferWithLocalWaitLocked(sptr<SurfaceBuffer>& buffer,

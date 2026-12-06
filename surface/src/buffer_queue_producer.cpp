@@ -1679,6 +1679,11 @@ GSError BufferQueueProducer::RequestBuffers(const BufferRequestConfig &config,
     if (bufferQueue_ == nullptr) {
         return SURFACE_ERROR_UNKOWN;
     }
+    bool willWaitNotify = config.timeout > LOCAL_WAIT_MIN_TIMEOUT;
+    BufferRequestConfig requestConfig = config;
+    if (willWaitNotify) {
+        ClampRemoteDequeueTimeout(requestConfig);
+    }
     retvalues[0].isConnected = false;
     auto ret = Connect();
     if (ret != SURFACE_ERROR_OK) {
@@ -1686,7 +1691,7 @@ GSError BufferQueueProducer::RequestBuffers(const BufferRequestConfig &config,
     }
     bufferQueue_->SetBatchHandle(true);
     for (size_t i = 0; i < retvalues.size(); ++i) {
-        ret = bufferQueue_->RequestBuffer(config, bedata[i], retvalues[i]);
+        ret = bufferQueue_->RequestBuffer(requestConfig, bedata[i], retvalues[i], willWaitNotify);
         if (ret != GSERROR_OK) {
             retvalues.resize(i);
             break;
@@ -1696,6 +1701,7 @@ GSError BufferQueueProducer::RequestBuffers(const BufferRequestConfig &config,
     if (retvalues.size() == 0) {
         retvalues.resize(1);
         retvalues[0].isConnected = true;
+        retvalues[0].fence = SyncFence::InvalidFence();
         return ret;
     }
     return GSERROR_OK;

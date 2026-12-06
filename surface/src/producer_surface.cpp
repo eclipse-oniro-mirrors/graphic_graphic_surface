@@ -479,6 +479,23 @@ GSError ProducerSurface::RequestBuffers(std::vector<sptr<SurfaceBuffer>>& buffer
     if (producer_ == nullptr) {
         return GSERROR_INVALID_ARGUMENTS;
     }
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    GSError ret;
+    if (config.timeout > LOCAL_WAIT_MIN_TIMEOUT && !requestBufferNoblockMode_.load() &&
+        CheckLocalWaitSupport()) {
+        SURFACE_TRACE_NAME_FMT("RequestBuffers LocalWait, uniqueId: %" PRIu64 ".", GetUniqueId());
+        ret = LocalWaitLoop(config, [this, &buffers, &fences](BufferRequestConfig &attemptConfig) -> GSError {
+            return RequestBuffersLocked(buffers, fences, attemptConfig);
+        });
+    } else {
+        ret = RequestBuffersLocked(buffers, fences, config);
+    }
+    return ret;
+}
+
+GSError ProducerSurface::RequestBuffersLocked(std::vector<sptr<SurfaceBuffer>>& buffers,
+    std::vector<sptr<SyncFence>>& fences, BufferRequestConfig& config)
+{
     std::vector<IBufferProducer::RequestBufferReturnValue> retvalues;
     retvalues.resize(SURFACE_MAX_QUEUE_SIZE);
     std::vector<sptr<BufferExtraData>> bedataimpls;
@@ -486,7 +503,6 @@ GSError ProducerSurface::RequestBuffers(std::vector<sptr<SurfaceBuffer>>& buffer
         sptr<BufferExtraData> bedataimpl = new BufferExtraDataImpl;
         bedataimpls.emplace_back(bedataimpl);
     }
-    std::lock_guard<std::mutex> lockGuard(mutex_);
     GSError ret = producer_->RequestBuffers(config, bedataimpls, retvalues);
     if (ret != GSERROR_NO_BUFFER && ret != GSERROR_OK) {
         /**
@@ -500,6 +516,9 @@ GSError ProducerSurface::RequestBuffers(std::vector<sptr<SurfaceBuffer>>& buffer
         return ret;
     }
     isDisconnected_ = false;
+    if (ret == GSERROR_NO_BUFFER && !retvalues.empty() && retvalues[0].buffer == nullptr) {
+        return GSERROR_NO_BUFFER;
+    }
     for (size_t i = 0; i < retvalues.size(); ++i) {
         AddCacheLocked(bedataimpls[i], retvalues[i], config);
         buffers.emplace_back(retvalues[i].buffer);
