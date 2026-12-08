@@ -655,6 +655,7 @@ int32_t NativeWindowHandleOpt(OHNativeWindow *window, int code, ...)
 BufferHandle *GetBufferHandleFromNative(OHNativeWindowBuffer *buffer)
 {
     if (buffer == nullptr || buffer->sfbuffer == nullptr || !IsNativeObjectAvailable(buffer)) {
+        BLOGE("buffer illegald");
         return nullptr;
     }
 
