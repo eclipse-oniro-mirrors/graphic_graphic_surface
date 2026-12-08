@@ -2087,4 +2087,154 @@ HWTEST_F(NativeBufferTest, OH_NativeBuffer_SetMetadataValueTooLarge001, TestSize
     int32_t ret = OH_NativeBuffer_SetMetadataValue(buffer, OH_HDR_STATIC_METADATA, size, data.data());
     ASSERT_EQ(ret, OHOS::SURFACE_ERROR_INVALID_PARAM);
 }
+
+/*
+* Function: OH_NativeBuffer_GetScreenInfo
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. create a SurfaceBuffer and convert it to OH_NativeBuffer
+*                  2. call OH_NativeBuffer_GetScreenInfo and check default value
+*/
+HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo001, TestSize.Level0)
+{
+    sptr<OHOS::SurfaceBuffer> sBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(sBuffer, nullptr);
+    OH_NativeBuffer* nativeBuffer = sBuffer->SurfaceBufferToNativeBuffer();
+    ASSERT_NE(nativeBuffer, nullptr);
+
+    OH_NativeBuffer_ScreenInfoRect currentFrameRectGet = {1, 2, 3, 4};
+    OH_NativeBuffer_ScreenInfoRect originalRectGet = {5, 6, 7, 8};
+    float angleGet = 1.0f;
+    int32_t ret = OH_NativeBuffer_GetScreenInfo(nativeBuffer,
+        &currentFrameRectGet, &originalRectGet, &angleGet);
+    ASSERT_EQ(ret, OHOS::SURFACE_ERROR_OK);
+    EXPECT_EQ(currentFrameRectGet.x, 0);
+    EXPECT_EQ(currentFrameRectGet.y, 0);
+    EXPECT_EQ(currentFrameRectGet.w, 0);
+    EXPECT_EQ(currentFrameRectGet.h, 0);
+    EXPECT_EQ(originalRectGet.x, 0);
+    EXPECT_EQ(originalRectGet.y, 0);
+    EXPECT_EQ(originalRectGet.w, 0);
+    EXPECT_EQ(originalRectGet.h, 0);
+    EXPECT_EQ(angleGet, -1.0f);
+}
+
+/*
+* Function: OH_NativeBuffer_GetScreenInfo
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. create a SurfaceBuffer, set screen info by SetSurfaceBufferScreenInfo
+*                  2. convert it to OH_NativeBuffer and call OH_NativeBuffer_GetScreenInfo
+*                  3. check the rects and angle equal to the value set
+*/
+HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo002, TestSize.Level0)
+{
+    sptr<OHOS::SurfaceBuffer> sBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(sBuffer, nullptr);
+    OH_NativeBuffer* nativeBuffer = sBuffer->SurfaceBufferToNativeBuffer();
+    ASSERT_NE(nativeBuffer, nullptr);
+
+    OHOS::Rect currentFrameRectSet = { .x = 0x10, .y = 0x20, .w = 0x100, .h = 0x200 };
+    OHOS::Rect originalRectSet = { .x = 1, .y = 2, .w = 3, .h = 4 };
+    sBuffer->SetSurfaceBufferScreenInfo(currentFrameRectSet, originalRectSet, 90.0f);
+
+    OH_NativeBuffer_ScreenInfoRect currentFrameRectGet = {0, 0, 0, 0};
+    OH_NativeBuffer_ScreenInfoRect originalRectGet = {0, 0, 0, 0};
+    float angleGet = 0.0f;
+    int32_t ret = OH_NativeBuffer_GetScreenInfo(nativeBuffer,
+        &currentFrameRectGet, &originalRectGet, &angleGet);
+    ASSERT_EQ(ret, OHOS::SURFACE_ERROR_OK);
+    EXPECT_EQ(currentFrameRectGet.x, currentFrameRectSet.x);
+    EXPECT_EQ(currentFrameRectGet.y, currentFrameRectSet.y);
+    EXPECT_EQ(currentFrameRectGet.w, currentFrameRectSet.w);
+    EXPECT_EQ(currentFrameRectGet.h, currentFrameRectSet.h);
+    EXPECT_EQ(originalRectGet.x, originalRectSet.x);
+    EXPECT_EQ(originalRectGet.y, originalRectSet.y);
+    EXPECT_EQ(originalRectGet.w, originalRectSet.w);
+    EXPECT_EQ(originalRectGet.h, originalRectSet.h);
+    EXPECT_EQ(angleGet, 90.0f);
+}
+
+/*
+* Function: OH_NativeBuffer_GetScreenInfo
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. buffer is nullptr, other params are valid
+*                  2. call OH_NativeBuffer_GetScreenInfo and check ret
+*/
+HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo003, TestSize.Level0)
+{
+    OH_NativeBuffer_ScreenInfoRect currentFrameRectGet = {0, 0, 0, 0};
+    OH_NativeBuffer_ScreenInfoRect originalRectGet = {0, 0, 0, 0};
+    float angleGet = 0.0f;
+    int32_t ret = OH_NativeBuffer_GetScreenInfo(nullptr,
+        &currentFrameRectGet, &originalRectGet, &angleGet);
+    ASSERT_EQ(ret, OHOS::SURFACE_ERROR_INVALID_PARAM);
+}
+
+/*
+* Function: OH_NativeBuffer_GetScreenInfo
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. currentFrameRect is nullptr, other params are valid
+*                  2. call OH_NativeBuffer_GetScreenInfo and check ret
+*/
+HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo004, TestSize.Level0)
+{
+    sptr<OHOS::SurfaceBuffer> sBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(sBuffer, nullptr);
+    OH_NativeBuffer* nativeBuffer = sBuffer->SurfaceBufferToNativeBuffer();
+    ASSERT_NE(nativeBuffer, nullptr);
+
+    OH_NativeBuffer_ScreenInfoRect originalRectGet = {0, 0, 0, 0};
+    float angleGet = 0.0f;
+    int32_t ret = OH_NativeBuffer_GetScreenInfo(nativeBuffer, nullptr, &originalRectGet, &angleGet);
+    ASSERT_EQ(ret, OHOS::SURFACE_ERROR_INVALID_PARAM);
+}
+
+/*
+* Function: OH_NativeBuffer_GetScreenInfo
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. originalRect is nullptr, other params are valid
+*                  2. call OH_NativeBuffer_GetScreenInfo and check ret
+*/
+HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo005, TestSize.Level0)
+{
+    sptr<OHOS::SurfaceBuffer> sBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(sBuffer, nullptr);
+    OH_NativeBuffer* nativeBuffer = sBuffer->SurfaceBufferToNativeBuffer();
+    ASSERT_NE(nativeBuffer, nullptr);
+
+    OH_NativeBuffer_ScreenInfoRect currentFrameRectGet = {0, 0, 0, 0};
+    float angleGet = 0.0f;
+    int32_t ret = OH_NativeBuffer_GetScreenInfo(nativeBuffer, &currentFrameRectGet, nullptr, &angleGet);
+    ASSERT_EQ(ret, OHOS::SURFACE_ERROR_INVALID_PARAM);
+}
+
+/*
+* Function: OH_NativeBuffer_GetScreenInfo
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. angle is nullptr, other params are valid
+*                  2. call OH_NativeBuffer_GetScreenInfo and check ret
+*/
+HWTEST_F(NativeBufferTest, OH_NativeBuffer_GetScreenInfo006, TestSize.Level0)
+{
+    sptr<OHOS::SurfaceBuffer> sBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(sBuffer, nullptr);
+    OH_NativeBuffer* nativeBuffer = sBuffer->SurfaceBufferToNativeBuffer();
+    ASSERT_NE(nativeBuffer, nullptr);
+
+    OH_NativeBuffer_ScreenInfoRect currentFrameRectGet = {0, 0, 0, 0};
+    OH_NativeBuffer_ScreenInfoRect originalRectGet = {0, 0, 0, 0};
+    int32_t ret = OH_NativeBuffer_GetScreenInfo(nativeBuffer, &currentFrameRectGet, &originalRectGet, nullptr);
+    ASSERT_EQ(ret, OHOS::SURFACE_ERROR_INVALID_PARAM);
+}
 }

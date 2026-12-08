@@ -408,6 +408,34 @@ int32_t OH_NativeBuffer_IsSupported(OH_NativeBuffer_Config config, bool* isSuppo
  * @version 1.0
  */
 int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr, OH_NativeBuffer_Config* config);
+
+/**
+ * @brief Obtains the per-frame screen information recorded on an {@link OH_NativeBuffer}.
+ *
+ * The screen information is set by the producer on the window that generates the buffer:
+ * it is written through the {@link OH_NATIVEWINDOW_SET_SCREEN_INFO} operation code of the
+ * {@link OH_NativeWindow_NativeWindowHandleOpt} interface, and is attached to the
+ * corresponding buffer when {@link OH_NativeWindow_NativeWindowFlushBuffer} is called.
+ *
+ * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
+ * @param buffer [in] Pointer to an {@link OH_NativeBuffer} structure.
+ * @param currentFrameRect [out] Pointer to an {@link OH_NativeBuffer_ScreenInfoRect} structure,
+ *     used to return the offset and size of the current frame in the screen coordinate system.
+ * @param originalRect [out] Pointer to an {@link OH_NativeBuffer_ScreenInfoRect} structure,
+ *     used to return the offset and size of the original picture of the buffer in the
+ *     screen coordinate system.
+ * @param angle [out] Used to return the rotation angle of the current frame relative to the
+ *     original picture, in degrees (°).
+ * @return Returns {@link NATIVE_ERROR_OK} if the screen information is obtained successfully.<br>
+ *     Returns {@link NATIVE_ERROR_INVALID_ARGUMENTS} if buffer, currentFrameRect,
+ *     originalRect, or angle is NULL.
+ * @since 26.1.0
+ */
+int32_t OH_NativeBuffer_GetScreenInfo(OH_NativeBuffer *buffer,
+    OH_NativeBuffer_ScreenInfoRect *currentFrameRect,
+    OH_NativeBuffer_ScreenInfoRect *originalRect,
+    float *angle);
+
 #ifdef __cplusplus
 }
 #endif

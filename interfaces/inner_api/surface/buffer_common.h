@@ -38,6 +38,8 @@
 #ifndef NDK_INCLUDE_BUFFER_COMMON_H_
 #define NDK_INCLUDE_BUFFER_COMMON_H_
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -232,6 +234,38 @@ typedef struct OH_NativeBuffer_StaticMetadata {
     /** CTA-861.3 metadata*/
     OH_NativeBuffer_Cta861 cta861;
 } OH_NativeBuffer_StaticMetadata;
+
+/**
+ * @brief Rectangular area in the screen coordinate system, described by the coordinates of
+ * its top-left corner plus its width and height, in pixels (px).
+ *
+ * @syscap SystemCapability.Graphic.Graphic2D.NativeBuffer
+ * @since 26.1.0
+ */
+typedef struct OH_NativeBuffer_ScreenInfoRect {
+    /**
+     * @brief X coordinate of the rectangle. The coordinate origin is at the top-left corner
+     * of the screen, and the positive direction of the X axis is to the right.
+     * @since 26.1.0
+     */
+    int32_t x;
+    /**
+     * @brief Y coordinate of the rectangle. The coordinate origin is at the top-left corner
+     * of the screen, and the positive direction of the Y axis is downward.
+     * @since 26.1.0
+     */
+    int32_t y;
+    /**
+     * @brief Width of the rectangle.
+     * @since 26.1.0
+     */
+    int32_t w;
+    /**
+     * @brief Height of the rectangle.
+     * @since 26.1.0
+     */
+    int32_t h;
+} OH_NativeBuffer_ScreenInfoRect;
 
 /**
  * @brief Indicates the descriptive information of a native buffer,

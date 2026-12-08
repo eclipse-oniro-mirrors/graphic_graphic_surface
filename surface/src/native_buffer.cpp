@@ -565,3 +565,33 @@ int32_t OH_NativeBuffer_MapAndGetConfig(OH_NativeBuffer* buffer, void** virAddr,
 
     return OHOS::SURFACE_ERROR_OK;
 }
+
+int32_t OH_NativeBuffer_GetScreenInfo(OH_NativeBuffer *buffer,
+    OH_NativeBuffer_ScreenInfoRect *currentFrameRect,
+    OH_NativeBuffer_ScreenInfoRect *originalRect, float *angle)
+{
+    if (buffer == nullptr || currentFrameRect == nullptr ||
+        originalRect == nullptr || angle == nullptr) {
+        BLOGE("GetScreenInfo: buffer, currentFrameRect, originalRect or angle is nullptr");
+        return OHOS::SURFACE_ERROR_INVALID_PARAM;
+    }
+    SurfaceBuffer* sfbuffer = OH_NativeBufferToSurfaceBuffer(buffer);
+    if (sfbuffer == nullptr) {
+        BLOGE("GetScreenInfo: Convert failed.");
+        return OHOS::SURFACE_ERROR_INVALID_PARAM;
+    }
+    OHOS::Rect currentFrame = {0, 0, 0, 0};
+    OHOS::Rect original = {0, 0, 0, 0};
+    float angleValue = -1.0f;
+    sfbuffer->GetSurfaceBufferScreenInfo(currentFrame, original, angleValue);
+    currentFrameRect->x = currentFrame.x;
+    currentFrameRect->y = currentFrame.y;
+    currentFrameRect->w = currentFrame.w;
+    currentFrameRect->h = currentFrame.h;
+    originalRect->x = original.x;
+    originalRect->y = original.y;
+    originalRect->w = original.w;
+    originalRect->h = original.h;
+    *angle = angleValue;
+    return OHOS::SURFACE_ERROR_OK;
+}
