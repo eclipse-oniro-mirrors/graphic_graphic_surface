@@ -104,6 +104,7 @@ BufferQueue::BufferQueue(const std::string &name)
 {
     BLOGD("BufferQueue ctor, uniqueId: %{public}" PRIu64 ".", uniqueId_);
     acquireLastFlushedBufSequence_ = INVALID_SEQUENCE;
+    lastFlusedSequence_ = INVALID_SEQUENCE;
 
     if (isLocalRender_) {
         if (!HebcWhiteList::GetInstance().Init()) {
@@ -3571,7 +3572,7 @@ void BufferQueue::CleanReleasedBuffersLocked(std::unique_lock<std::mutex> &lock,
     for (auto it = freeList_.begin(); it != freeList_.end();) {
         auto sequence = *it;
         if (sequence == lastFlusedSequence_) {
-            lastFlusedSequence_ = 0;
+            lastFlusedSequence_ = INVALID_SEQUENCE;
         }
         if (sequence == acquireLastFlushedBufSequence_) {
             acquireLastFlushedBufSequence_ = INVALID_SEQUENCE;
