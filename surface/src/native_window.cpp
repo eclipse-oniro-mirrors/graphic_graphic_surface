@@ -235,8 +235,8 @@ int32_t NativeWindowRequestBuffer(OHNativeWindow *window,
         ret = window->surface->RequestBuffer(sfbuffer, releaseFence, windowConfig);
     }
     if (ret != OHOS::GSError::SURFACE_ERROR_OK || sfbuffer == nullptr) {
-        if (ret != GSERROR_NO_CONSUMER &&ret != SURFACE_ERROR_CONSUMER_UNREGISTER_LISTENER) {
-            BLOGE_NOLOC("RequestBuffer ret:%{public}d, uniqueId: %{public}" PRIu64 ".",
+        if (ret != GSERROR_NO_CONSUMER && ret != SURFACE_ERROR_CONSUMER_UNREGISTER_LISTENER) {
+            BLOGE_NOLOC("NativeWindowRequestBuffer ret:%{public}d, uniqueId: %{public}" PRIu64 ".",
                 ret, window->surface->GetUniqueId());
         }
         return ret;
