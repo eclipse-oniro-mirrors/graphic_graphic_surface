@@ -108,6 +108,7 @@ static const SurfaceBuffer* OH_NativeBufferToSurfaceBuffer(const OH_NativeBuffer
 OH_NativeBuffer* OH_NativeBuffer_Alloc(const OH_NativeBuffer_Config* config)
 {
     if (config == nullptr) {
+        BLOGE("OH_NativeBuffer_Alloc failed, config is null");
         return nullptr;
     }
     BufferRequestConfig bfConfig = {};
