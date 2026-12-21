@@ -1446,7 +1446,7 @@ GSError BufferQueue::ReleaseBufferLocked(sptr<SurfaceBuffer> &buffer, const sptr
     // merge surface buffer syncFence and releaseFence
     auto surfaceBufferSyncFence = mapIter->second.buffer->GetSyncFence();
     if (fence == nullptr) {
-        mapIter->second.fence = surfaceBufferSyncFence != nullptr ? surfaceBufferSyncFence : SyncFence::INVALID_FENCE();
+        mapIter->second.fence = surfaceBufferSyncFence != nullptr ? surfaceBufferSyncFence : SyncFence::InvalidFence();
     } else if (surfaceBufferSyncFence != nullptr && surfaceBufferSyncFence->IsValid()) {
         mapIter->second.fence =
             SyncFence::MergeFence("SurfaceReleaseFence", surfaceBufferSyncFence, fence);
