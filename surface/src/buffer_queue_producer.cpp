@@ -496,7 +496,7 @@ int32_t BufferQueueProducer::GetLastFlushedBufferRemote(MessageParcel &arguments
             return IPC_STUB_WRITE_PARCEL_ERR;
         }
         std::vector<float> writeMatrixVector(matrix, matrix + sizeof(matrix) / sizeof(float));
-       if (fence == nullptr || !fence->WriteToMessageParcel(reply) || !reply.WriteFloatVector(writeMatrixVector)) {
+        if (fence == nullptr || !fence->WriteToMessageParcel(reply) || !reply.WriteFloatVector(writeMatrixVector)) {
             return IPC_STUB_WRITE_PARCEL_ERR;
         }
     }
