@@ -228,8 +228,8 @@ int32_t BufferQueueProducer::RequestBufferRemote(MessageParcel &arguments, Messa
     if (sRet == GSERROR_OK &&
         (WriteSurfaceBufferImpl(reply, retval.sequence, retval.buffer) != GSERROR_OK ||
         (retval.buffer != nullptr && !reply.WriteUint64(retval.buffer->GetBufferRequestConfig().usage)) ||
-        bedataimpl->WriteToParcel(reply) != GSERROR_OK || !retval.fence->WriteToMessageParcel(reply) ||
-        !reply.WriteUInt32Vector(retval.deletingBuffers))) {
+        bedataimpl->WriteToParcel(reply) != GSERROR_OK || retval.fence == nullptr ||
+        !retval.fence->WriteToMessageParcel(reply) || !reply.WriteUInt32Vector(retval.deletingBuffers))) {
         return IPC_STUB_WRITE_PARCEL_ERR;
     } else if (sRet != GSERROR_OK && !reply.WriteBool(retval.isConnected)) {
         return IPC_STUB_WRITE_PARCEL_ERR;
@@ -496,7 +496,7 @@ int32_t BufferQueueProducer::GetLastFlushedBufferRemote(MessageParcel &arguments
             return IPC_STUB_WRITE_PARCEL_ERR;
         }
         std::vector<float> writeMatrixVector(matrix, matrix + sizeof(matrix) / sizeof(float));
-        if (!fence->WriteToMessageParcel(reply) || !reply.WriteFloatVector(writeMatrixVector)) {
+       if (fence == nullptr || !fence->WriteToMessageParcel(reply) || !reply.WriteFloatVector(writeMatrixVector)) {
             return IPC_STUB_WRITE_PARCEL_ERR;
         }
     }

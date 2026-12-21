@@ -4555,4 +4555,141 @@ HWTEST_F(BufferQueueTest, TunnelLayerInfo001, TestSize.Level0)
     ASSERT_EQ(state.property, static_cast<TunnelLayerProperty>(
         TUNNEL_PROP_BUFFER_ADDR | TUNNEL_PROP_WITH_RELEASE_FENCE));
 }
+
+/*
+ * Function: GetLastFlushedBuffer
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. create a BufferQueue and check lastFlusedSequence_ is INVALID_SEQUENCE
+ *                  2. call GetLastFlushedBuffer and AcquireLastFlushedBuffer
+ *                  3. check ret is SURFACE_ERROR_UNKOWN and no buffer or fence is returned
+ */
+HWTEST_F(BufferQueueTest, GetLastFlushedBuffer001, TestSize.Level0)
+{
+    constexpr uint32_t invalidSequence = 0xFFFFFFFFu;
+    sptr<BufferQueue> tmpBq = new BufferQueue("test");
+    ASSERT_EQ(tmpBq->lastFlusedSequence_, invalidSequence);
+ 
+    sptr<SurfaceBuffer> lastFlushedBuffer;
+    sptr<SyncFence> lastFlushedFence;
+    float matrix[16] = {};
+    ASSERT_EQ(tmpBq->GetLastFlushedBuffer(lastFlushedBuffer, lastFlushedFence, matrix, 16, false),
+        SURFACE_ERROR_UNKOWN);
+    ASSERT_EQ(lastFlushedBuffer, nullptr);
+    ASSERT_EQ(lastFlushedFence, nullptr);
+ 
+    ASSERT_EQ(tmpBq->AcquireLastFlushedBuffer(lastFlushedBuffer, lastFlushedFence, matrix, 16, false),
+        SURFACE_ERROR_UNKOWN);
+    ASSERT_EQ(lastFlushedBuffer, nullptr);
+    ASSERT_EQ(lastFlushedFence, nullptr);
+    ASSERT_EQ(tmpBq->acquireLastFlushedBufSequence_, invalidSequence);
+}
+ 
+/*
+ * Function: GetLastFlushedBuffer
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. request, flush, acquire, release buffer
+ *                  2. call GetLastFlushedBuffer and check ret
+ *                  3. call CleanReleasedBuffers and check lastFlusedSequence_ is reset to INVALID_SEQUENCE
+ *                  4. call GetLastFlushedBuffer and AcquireLastFlushedBuffer, check ret is SURFACE_ERROR_UNKOWN
+ */
+HWTEST_F(BufferQueueTest, GetLastFlushedBuffer002, TestSize.Level0)
+{
+    bq->CleanCache(false, nullptr);
+    bq->acquireLastFlushedBufSequence_ = 0xFFFFFFFFu;
+    ASSERT_EQ(bq->SetQueueSize(3), GSERROR_OK);
+ 
+    IBufferProducer::RequestBufferReturnValue retval;
+    GSError ret = bq->RequestBuffer(requestConfig, bedata, retval);
+    ASSERT_EQ(ret, GSERROR_OK);
+    uint32_t sequence = retval.sequence;
+ 
+    sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
+    ret = bq->FlushBuffer(sequence, bedata, acquireFence, flushConfig);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_EQ(bq->lastFlusedSequence_, sequence);
+ 
+    sptr<SurfaceBuffer> lastFlushedBuffer;
+    sptr<SyncFence> lastFlushedFence;
+    float matrix[16] = {};
+    ret = bq->GetLastFlushedBuffer(lastFlushedBuffer, lastFlushedFence, matrix, 16, false);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_NE(lastFlushedBuffer, nullptr);
+    ASSERT_EQ(lastFlushedBuffer->GetSeqNum(), sequence);
+    ASSERT_EQ(lastFlushedFence, acquireFence);
+ 
+    sptr<SurfaceBuffer> buffer;
+    sptr<SyncFence> releaseFence = SyncFence::INVALID_FENCE;
+    int64_t timestamp = 0;
+    std::vector<Rect> damages;
+    ret = bq->AcquireBuffer(buffer, releaseFence, timestamp, damages);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_EQ(bq->ReleaseBuffer(buffer, releaseFence), GSERROR_OK);
+ 
+    std::vector<uint32_t> cleanedSeqNums;
+    ASSERT_EQ(bq->CleanReleasedBuffers(cleanedSeqNums), GSERROR_OK);
+    ASSERT_EQ(bq->lastFlusedSequence_, 0xFFFFFFFFu);
+ 
+    lastFlushedBuffer = nullptr;
+    lastFlushedFence = nullptr;
+    ASSERT_EQ(bq->GetLastFlushedBuffer(lastFlushedBuffer, lastFlushedFence, matrix, 16, false),
+        SURFACE_ERROR_UNKOWN);
+    ASSERT_EQ(lastFlushedBuffer, nullptr);
+    ASSERT_EQ(lastFlushedFence, nullptr);
+    ASSERT_EQ(bq->AcquireLastFlushedBuffer(lastFlushedBuffer, lastFlushedFence, matrix, 16, false),
+        SURFACE_ERROR_UNKOWN);
+    ASSERT_EQ(bq->acquireLastFlushedBufSequence_, 0xFFFFFFFFu);
+}
+ 
+/*
+ * Function: AttachBuffer
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. construct a SurfaceBuffer whose sequence is INVALID_SEQUENCE
+ *                  2. call AttachBuffer and check ret is GSERROR_INVALID_ARGUMENTS
+ *                  3. check that the buffer is not added to bufferQueueCache_
+ */
+HWTEST_F(BufferQueueTest, AttachBufferInvalidSequence001, TestSize.Level0)
+{
+    bq->CleanCache(false, nullptr);
+    ASSERT_EQ(bq->SetQueueSize(SURFACE_MAX_QUEUE_SIZE), GSERROR_OK);
+    uint32_t usedSizeBefore = bq->GetUsedSize();
+    sptr<SurfaceBuffer> buffer = new SurfaceBufferImpl(0xFFFFFFFFu);
+    ASSERT_NE(buffer, nullptr);
+    ASSERT_EQ(buffer->GetSeqNum(), 0xFFFFFFFFu);
+    int32_t timeOut = 0;
+ 
+    GSError ret = bq->AttachBuffer(buffer, timeOut);
+    ASSERT_EQ(ret, GSERROR_INVALID_ARGUMENTS);
+    ASSERT_EQ(bq->GetUsedSize(), usedSizeBefore);
+    ASSERT_EQ(bq->bufferQueueCache_.count(0xFFFFFFFFu), 0u);
+}
+ 
+/*
+ * Function: AttachBufferToQueue
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. construct a SurfaceBuffer whose sequence is INVALID_SEQUENCE
+ *                  2. call AttachBufferToQueue with PRODUCER_INVOKER and check ret is GSERROR_INVALID_ARGUMENTS
+ *                  3. check that the buffer is not added to bufferQueueCache_
+ */
+HWTEST_F(BufferQueueTest, AttachBufferToQueueInvalidSequence001, TestSize.Level0)
+{
+    bq->CleanCache(false, nullptr);
+    ASSERT_EQ(bq->SetQueueSize(SURFACE_MAX_QUEUE_SIZE), GSERROR_OK);
+    uint32_t usedSizeBefore = bq->GetUsedSize();
+    sptr<SurfaceBuffer> buffer = new SurfaceBufferImpl(0xFFFFFFFFu);
+    ASSERT_NE(buffer, nullptr);
+    ASSERT_EQ(buffer->GetSeqNum(), 0xFFFFFFFFu);
+ 
+    GSError ret = bq->AttachBufferToQueue(buffer, InvokerType::PRODUCER_INVOKER);
+    ASSERT_EQ(ret, GSERROR_INVALID_ARGUMENTS);
+    ASSERT_EQ(bq->GetUsedSize(), usedSizeBefore);
+    ASSERT_EQ(bq->bufferQueueCache_.count(0xFFFFFFFFu), 0u);
+}
 } // namespace OHOS::Rosen
