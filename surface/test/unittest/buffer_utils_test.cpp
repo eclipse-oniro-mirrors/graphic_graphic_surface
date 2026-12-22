@@ -96,9 +96,11 @@ HWTEST_F(BufferUtilsTest, DumpToFileAsyncTest001, TestSize.Level0)
     const std::string directory = "/data";
     const std::string prefix = "bq_" + std::to_string(pid) + "_" + name_;
     size_t dumpFileSize = 0;
-    // Traverse the directory and find the dump file.
-    for (const auto& entry : fs::recursive_directory_iterator(directory)) {
-        if (entry.is_regular_file() && entry.path().filename().string().find(prefix) == 0) {
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(directory, ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const auto& entry = *it;
+        if (entry.is_regular_file(ec) && entry.path().filename().string().find(prefix) == 0) {
             // Open the file to create a stream
             std::ifstream dumpFile(entry.path(), std::ios::binary);
             std::vector<uint8_t> file_data((std::istreambuf_iterator<char>(dumpFile)),
