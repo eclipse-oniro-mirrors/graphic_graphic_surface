@@ -4692,4 +4692,81 @@ HWTEST_F(BufferQueueTest, AttachBufferToQueueInvalidSequence001, TestSize.Level0
     ASSERT_EQ(bq->GetUsedSize(), usedSizeBefore);
     ASSERT_EQ(bq->bufferQueueCache_.count(0xFFFFFFFFu), 0u);
 }
+
+/*
+ * Function: ReleaseBuffer
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. request, flush and acquire buffer
+ *                  2. call ReleaseBuffer with a null fence while the buffer sync fence is null
+ *                  3. check ret is GSERROR_OK and the fence in cache falls back to an invalid fence
+ */
+HWTEST_F(BufferQueueTest, ReleaseBufferNullFence001, TestSize.Level0)
+{
+    bq->CleanCache(false, nullptr);
+    ASSERT_EQ(bq->SetQueueSize(SURFACE_MAX_QUEUE_SIZE), GSERROR_OK);
+
+    IBufferProducer::RequestBufferReturnValue retval;
+    GSError ret = bq->RequestBuffer(requestConfig, bedata, retval);
+    ASSERT_EQ(ret, GSERROR_OK);
+    uint32_t sequence = retval.sequence;
+
+    sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
+    ret = bq->FlushBuffer(sequence, bedata, acquireFence, flushConfig);
+    ASSERT_EQ(ret, GSERROR_OK);
+
+    sptr<SurfaceBuffer> buffer;
+    sptr<SyncFence> releaseFence = SyncFence::INVALID_FENCE;
+    ret = bq->AcquireBuffer(buffer, releaseFence, timestamp, damages);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_NE(buffer, nullptr);
+    ASSERT_EQ(buffer->GetSeqNum(), sequence);
+    ASSERT_EQ(buffer->GetSyncFence(), nullptr);
+
+    sptr<SyncFence> nullFence = nullptr;
+    ASSERT_EQ(bq->ReleaseBuffer(buffer, nullFence), GSERROR_OK);
+    ASSERT_EQ(bq->bufferQueueCache_[sequence].state, BUFFER_STATE_RELEASED);
+    ASSERT_NE(bq->bufferQueueCache_[sequence].fence, nullptr);
+    ASSERT_FALSE(bq->bufferQueueCache_[sequence].fence->IsValid());
+}
+
+/*
+ * Function: ReleaseBuffer
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. request, flush and acquire buffer, then set a sync fence on the buffer
+ *                  2. call ReleaseBuffer with a null fence
+ *                  3. check ret is GSERROR_OK and the fence in cache is the buffer sync fence
+ */
+HWTEST_F(BufferQueueTest, ReleaseBufferNullFence002, TestSize.Level0)
+{
+    bq->CleanCache(false, nullptr);
+    ASSERT_EQ(bq->SetQueueSize(SURFACE_MAX_QUEUE_SIZE), GSERROR_OK);
+
+    IBufferProducer::RequestBufferReturnValue retval;
+    GSError ret = bq->RequestBuffer(requestConfig, bedata, retval);
+    ASSERT_EQ(ret, GSERROR_OK);
+    uint32_t sequence = retval.sequence;
+
+    sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
+    ret = bq->FlushBuffer(sequence, bedata, acquireFence, flushConfig);
+    ASSERT_EQ(ret, GSERROR_OK);
+
+    sptr<SurfaceBuffer> buffer;
+    sptr<SyncFence> releaseFence = SyncFence::INVALID_FENCE;
+    ret = bq->AcquireBuffer(buffer, releaseFence, timestamp, damages);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_NE(buffer, nullptr);
+    ASSERT_EQ(buffer->GetSyncFence(), nullptr);
+
+    buffer->SetAndMergeSyncFence(SyncFence::INVALID_FENCE);
+    ASSERT_EQ(buffer->GetSyncFence(), SyncFence::INVALID_FENCE);
+
+    sptr<SyncFence> nullFence = nullptr;
+    ASSERT_EQ(bq->ReleaseBuffer(buffer, nullFence), GSERROR_OK);
+    ASSERT_EQ(bq->bufferQueueCache_[sequence].state, BUFFER_STATE_RELEASED);
+    ASSERT_EQ(bq->bufferQueueCache_[sequence].fence, SyncFence::INVALID_FENCE);
+}
 } // namespace OHOS::Rosen
