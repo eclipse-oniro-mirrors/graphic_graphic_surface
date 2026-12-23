@@ -2103,9 +2103,9 @@ uint64_t BufferQueue::GetDefaultUsage()
     return defaultUsage_;
 }
 
-void BufferQueue::OnCleanCacheForBufferInfoMapLocked(sptr<IBufferConsumerListener> listener)
+void BufferQueue::OnCleanCacheForBufferInfoMapLocked(bool needBufferInfo)
 {
-    if (!listener || !listener->IsNeedBufferInfo()) {
+    if (!needBufferInfo) {
         return;
     }
     bufferInfoMap_.clear();
@@ -2118,13 +2118,13 @@ void BufferQueue::OnCleanCacheForBufferInfoMapLocked(sptr<IBufferConsumerListene
     }
 }
 
-void BufferQueue::ClearLocked(std::unique_lock<std::mutex> &lock, sptr<IBufferConsumerListener> listener)
+void BufferQueue::ClearLocked(std::unique_lock<std::mutex> &lock, bool needBufferInfo)
 {
     isAllocatingBufferCon_.wait(lock, [this]() { return !isAllocatingBuffer_; });
     for (auto &[id, _] : bufferQueueCache_) {
         OnBufferDeleteForRS(id);
     }
-    OnCleanCacheForBufferInfoMapLocked(listener);
+    OnCleanCacheForBufferInfoMapLocked(needBufferInfo);
     bufferQueueCache_.clear();
     freeList_.clear();
     dirtyList_.clear();
@@ -2170,6 +2170,7 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
         listener = listener_;
         listenerClazz = listenerClazz_;
     }
+    const bool needBufferInfo = (listener != nullptr) && listener->IsNeedBufferInfo();
     if (cleanAll) {
         if (listener != nullptr) {
             SURFACE_TRACE_NAME_FMT("OnGoBackground name: %s queueId: %" PRIu64, name_.c_str(), uniqueId_);
@@ -2188,20 +2189,21 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
         }
     }
     std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    std::vector<CleanCacheBufferInfo> bufferInfos;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!cleanAll && bufSeqNum != nullptr) {
             MarkBufferReclaimableByIdLocked(*bufSeqNum);
         }
-        ClearLocked(lock);
+        ClearLocked(lock, needBufferInfo);
         waitNotifyListeners = PrepareWaitNotifyLocked();
         waitReqCon_.notify_all();
+        bufferInfos.swap(bufferInfoMap_);
     }
     SendRequestBufferNotify(waitNotifyListeners);
-    if (listener && !bufferInfoMap_.empty()) {
+    if (listener && !bufferInfos.empty()) {
         BLOGE("cleancachetest call OnCleanCacheForBufferInfoMap, name=%{public}s", name_.c_str());
-        listener->OnCleanCacheForBufferInfoMap(bufferInfoMap_);
-        bufferInfoMap_.clear();
+        listener->OnCleanCacheForBufferInfoMap(bufferInfos);
     }
     return GSERROR_OK;
 }

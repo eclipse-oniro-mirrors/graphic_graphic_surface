@@ -330,7 +330,7 @@ private:
     GSError CheckFlushConfig(const BufferFlushConfigWithDamages &config);
     void DumpCache(std::string &result);
     void DumpMetadata(std::string &result, BufferElement element);
-    void ClearLocked(std::unique_lock<std::mutex> &lock, sptr<IBufferConsumerListener> listener = nullptr);
+    void ClearLocked(std::unique_lock<std::mutex> &lock, bool needBufferInfo = false);
     bool CheckProducerCacheListLocked();
     GSError SetProducerCacheCleanFlagLocked(bool flag, std::unique_lock<std::mutex> &lock);
     GSError AttachBufferUpdateStatus(std::unique_lock<std::mutex> &lock, uint32_t sequence,
@@ -410,7 +410,7 @@ private:
     GSError ReleaseBufferLocked(sptr<SurfaceBuffer> &buffer, const sptr<SyncFence>& fence,
         std::unique_lock<std::mutex> &lock, std::vector<std::shared_ptr<WaitNotifyEntry>> &waitNotifyListeners);
     void CleanReleasedBuffersLocked(std::unique_lock<std::mutex> &lock, std::vector<uint32_t> &cleanedSeqNums);
-    void OnCleanCacheForBufferInfoMapLocked(sptr<IBufferConsumerListener> listener);
+    void OnCleanCacheForBufferInfoMapLocked(bool needBufferInfo);
     sptr<ConsumerSurfaceDelegator> GetDelegator();
     int32_t defaultWidth_ = 0;
     int32_t defaultHeight_ = 0;
