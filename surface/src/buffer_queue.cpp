@@ -2103,9 +2103,9 @@ uint64_t BufferQueue::GetDefaultUsage()
     return defaultUsage_;
 }
 
-void BufferQueue::OnCleanCacheForBufferInfoMapLocked(bool needBufferInfo)
+void BufferQueue::OnCleanCacheForBufferInfoMapLocked(sptr<IBufferConsumerListener> listener)
 {
-    if (!needBufferInfo) {
+    if (!listener || !listener->IsNeedBufferInfo()) {
         return;
     }
     bufferInfoMap_.clear();
@@ -2118,13 +2118,13 @@ void BufferQueue::OnCleanCacheForBufferInfoMapLocked(bool needBufferInfo)
     }
 }
 
-void BufferQueue::ClearLocked(std::unique_lock<std::mutex> &lock, bool needBufferInfo)
+void BufferQueue::ClearLocked(std::unique_lock<std::mutex> &lock, sptr<IBufferConsumerListener> listener)
 {
     isAllocatingBufferCon_.wait(lock, [this]() { return !isAllocatingBuffer_; });
     for (auto &[id, _] : bufferQueueCache_) {
         OnBufferDeleteForRS(id);
     }
-    OnCleanCacheForBufferInfoMapLocked(needBufferInfo);
+    OnCleanCacheForBufferInfoMapLocked(listener);
     bufferQueueCache_.clear();
     freeList_.clear();
     dirtyList_.clear();
@@ -2170,7 +2170,6 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
         listener = listener_;
         listenerClazz = listenerClazz_;
     }
-    const bool needBufferInfo = (listener != nullptr) && listener->IsNeedBufferInfo();
     if (cleanAll) {
         if (listener != nullptr) {
             SURFACE_TRACE_NAME_FMT("OnGoBackground name: %s queueId: %" PRIu64, name_.c_str(), uniqueId_);
@@ -2195,7 +2194,7 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
         if (!cleanAll && bufSeqNum != nullptr) {
             MarkBufferReclaimableByIdLocked(*bufSeqNum);
         }
-        ClearLocked(lock, needBufferInfo);
+        ClearLocked(lock, listener);
         waitNotifyListeners = PrepareWaitNotifyLocked();
         waitReqCon_.notify_all();
         bufferInfos.swap(bufferInfoMap_);

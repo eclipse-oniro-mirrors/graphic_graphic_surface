@@ -109,6 +109,27 @@ public:
     std::vector<uint32_t> seqNums_;
 };
 
+class CleanCacheNoNeedInfoListener : public IBufferConsumerListener {
+public:
+    void OnBufferAvailable() override
+    {
+    }
+
+    void OnCleanCacheForBufferInfoMap(std::vector<CleanCacheBufferInfo>& infos) override
+    {
+        cleanCacheForBufferInfoMapCount++;
+        bufferInfos = infos;
+    }
+
+    bool IsNeedBufferInfo() override
+    {
+        return false;
+    }
+
+    uint32_t cleanCacheForBufferInfoMapCount = 0;
+    std::vector<CleanCacheBufferInfo> bufferInfos;
+};
+
 class CleanCacheReentrantListener : public IBufferConsumerListener {
 public:
     explicit CleanCacheReentrantListener(BufferQueue *bq) : bq_(bq) {}
@@ -3409,19 +3430,22 @@ HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap002, TestSize.Level0)
 * Type: Function
 * Rank: Important(2)
 * EnvConditions: N/A
-* CaseDescription: 1. call with needBufferInfo=false and verify early return keeps existing info
-*                  2. call with needBufferInfo=true on empty cache and verify info is rebuilt empty
+* CaseDescription: 1. call with nullptr listener
+*                  2. call with listener not needing buffer info
+*                  3. verify function returns early and no cache info is collected
 */
 HWTEST_F(BufferQueueTest, OnCleanCacheForBufferInfoMapLocked001, TestSize.Level0)
 {
     BufferQueue localBq("cleanCacheNoNeedInfoTest");
 
     localBq.bufferInfoMap_.push_back({});
-    localBq.OnCleanCacheForBufferInfoMapLocked(false);
+    localBq.OnCleanCacheForBufferInfoMapLocked(nullptr);
     ASSERT_EQ(localBq.bufferInfoMap_.size(), 1u);
 
-    localBq.OnCleanCacheForBufferInfoMapLocked(true);
-    ASSERT_TRUE(localBq.bufferInfoMap_.empty());
+    sptr<CleanCacheNoNeedInfoListener> listener = new CleanCacheNoNeedInfoListener();
+    localBq.OnCleanCacheForBufferInfoMapLocked(listener);
+    ASSERT_EQ(localBq.bufferInfoMap_.size(), 1u);
+    ASSERT_EQ(listener->cleanCacheForBufferInfoMapCount, 0u);
 }
 
 /*
