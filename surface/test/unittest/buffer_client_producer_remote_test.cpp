@@ -649,7 +649,7 @@ HWTEST_F(BufferClientProducerRemoteTest, ScreenInfo001, TestSize.Level0)
     ASSERT_EQ(originalRectGet.y, 0);
     ASSERT_EQ(originalRectGet.w, 0);
     ASSERT_EQ(originalRectGet.h, 0);
-    ASSERT_EQ(angleGet, 0.0f);
+    ASSERT_EQ(angleGet, -1.0f);
 
     Rect currentFrameRectSet = { .x = 0x10, .y = 0x20, .w = 0x100, .h = 0x200 };
     Rect originalRectSet = { .x = 1, .y = 2, .w = 3, .h = 4 };

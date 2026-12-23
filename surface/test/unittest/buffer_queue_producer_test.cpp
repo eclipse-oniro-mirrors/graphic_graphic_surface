@@ -2167,4 +2167,74 @@ HWTEST_F(BufferQueueProducerTest, SetLppShareFd_CheckLppCallerSuccess, TestSize.
     GSError ret = bqp_->SetLppShareFd(fd, state);
     ASSERT_EQ(ret, GSERROR_TYPE_ERROR);
 }
+
+/*
+ * Function: RequestBufferRemote
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. request a buffer and cancel it, then call RequestBufferRemote and check ret is ERR_NONE
+ *                  2. set the fence of the buffer in cache to nullptr
+ *                  3. call RequestBufferRemote again and check ret is IPC_STUB_WRITE_PARCEL_ERR
+ */
+HWTEST_F(BufferQueueProducerTest, RequestBufferRemoteNullFence, TestSize.Level0)
+{
+    IBufferProducer::RequestBufferReturnValue retval;
+    GSError ret = bqp_->RequestBuffer(requestConfig, bedata_, retval);
+    ASSERT_EQ(ret, GSERROR_OK);
+    uint32_t sequence = retval.sequence;
+    ASSERT_EQ(bqp_->CancelBuffer(sequence, bedata_), GSERROR_OK);
+    ASSERT_EQ(bq_->bufferQueueCache_[sequence].state, BUFFER_STATE_RELEASED);
+
+    MessageOption option;
+    MessageParcel arguments;
+    MessageParcel reply;
+    ASSERT_EQ(WriteRequestConfig(arguments, requestConfig), GSERROR_OK);
+    EXPECT_EQ(bqp_->RequestBufferRemote(arguments, reply, option), ERR_NONE);
+
+    ASSERT_EQ(bq_->bufferQueueCache_[sequence].state, BUFFER_STATE_REQUESTED);
+    ASSERT_EQ(bqp_->CancelBuffer(sequence, bedata_), GSERROR_OK);
+    ASSERT_EQ(bq_->bufferQueueCache_[sequence].state, BUFFER_STATE_RELEASED);
+    bq_->bufferQueueCache_[sequence].fence = nullptr;
+
+    MessageParcel nullFenceArguments;
+    MessageParcel nullFenceReply;
+    ASSERT_EQ(WriteRequestConfig(nullFenceArguments, requestConfig), GSERROR_OK);
+    EXPECT_EQ(bqp_->RequestBufferRemote(nullFenceArguments, nullFenceReply, option), IPC_STUB_WRITE_PARCEL_ERR);
+}
+
+/*
+ * Function: GetLastFlushedBufferRemote
+ * Type: Function
+ * Rank: Important(2)
+ * EnvConditions: N/A
+ * CaseDescription: 1. request and flush a buffer, then call GetLastFlushedBufferRemote and check ret is ERR_NONE
+ *                  2. set lastFlusedFence_ to nullptr
+ *                  3. call GetLastFlushedBufferRemote again and check ret is IPC_STUB_WRITE_PARCEL_ERR
+ */
+HWTEST_F(BufferQueueProducerTest, GetLastFlushedBufferRemoteNullFence, TestSize.Level0)
+{
+    IBufferProducer::RequestBufferReturnValue retval;
+    GSError ret = bqp_->RequestBuffer(requestConfig, bedata_, retval);
+    ASSERT_EQ(ret, GSERROR_OK);
+    sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
+    ret = bqp_->FlushBuffer(retval.sequence, bedata_, acquireFence, flushConfig);
+    ASSERT_EQ(ret, GSERROR_OK);
+    ASSERT_EQ(bq_->lastFlusedFence_, acquireFence);
+
+    MessageOption option;
+    MessageParcel arguments;
+    MessageParcel reply;
+    ASSERT_TRUE(arguments.WriteBool(false));
+    EXPECT_EQ(bqp_->GetLastFlushedBufferRemote(arguments, reply, option), ERR_NONE);
+    GSError sRet = static_cast<GSError>(reply.ReadInt32());
+    EXPECT_EQ(sRet, GSERROR_OK);
+
+    bq_->lastFlusedFence_ = nullptr;
+    MessageParcel nullFenceArguments;
+    MessageParcel nullFenceReply;
+    ASSERT_TRUE(nullFenceArguments.WriteBool(false));
+    EXPECT_EQ(bqp_->GetLastFlushedBufferRemote(nullFenceArguments, nullFenceReply, option),
+        IPC_STUB_WRITE_PARCEL_ERR);
+}
 }

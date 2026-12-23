@@ -1446,7 +1446,7 @@ GSError BufferQueue::ReleaseBufferLocked(sptr<SurfaceBuffer> &buffer, const sptr
     // merge surface buffer syncFence and releaseFence
     auto surfaceBufferSyncFence = mapIter->second.buffer->GetSyncFence();
     if (fence == nullptr) {
-        mapIter->second.fence = surfaceBufferSyncFence;
+        mapIter->second.fence = surfaceBufferSyncFence != nullptr ? surfaceBufferSyncFence : SyncFence::InvalidFence();
     } else if (surfaceBufferSyncFence != nullptr && surfaceBufferSyncFence->IsValid()) {
         mapIter->second.fence =
             SyncFence::MergeFence("SurfaceReleaseFence", surfaceBufferSyncFence, fence);
@@ -1682,6 +1682,7 @@ void BufferQueue::CleanProducerBySeqNum(const std::vector<uint32_t>& seqNums)
 GSError BufferQueue::AttachBufferToQueueLocked(sptr<SurfaceBuffer> buffer, InvokerType invokerType, bool needMap)
 {
     uint32_t sequence = buffer->GetSeqNum();
+    BLOGE_CHECK_AND_RETURN_RET(sequence != INVALID_SEQUENCE, GSERROR_INVALID_ARGUMENTS, "invalid sequence");
     bool isOnReleaseBufferWithSequenceAndFence = isOnReleaseBufferWithSequenceAndFence_ &&
                                                  listenerSeqAndFenceCallingPid_ != 0 &&
                                                  connectedPid_ == listenerSeqAndFenceCallingPid_;
@@ -1703,8 +1704,7 @@ GSError BufferQueue::AttachBufferToQueueLocked(sptr<SurfaceBuffer> buffer, Invok
     }
     buffer->SetSurfaceBufferScalingMode(scalingMode_);
     buffer->SetSurfaceBufferVideoDimensionType(videoDimType_);
-    BufferElement ele;
-    ele = {
+    BufferElement ele = {
         .buffer = buffer,
         .isDeleting = false,
         .config = buffer->GetBufferRequestConfig(),
@@ -1801,11 +1801,10 @@ GSError BufferQueue::AttachBuffer(sptr<SurfaceBuffer> &buffer, int32_t timeOut)
         }
     }
 
-    if (buffer == nullptr) {
-        BLOGN_FAILURE_RET(GSERROR_INVALID_OPERATING);
-    }
+    BLOGE_CHECK_AND_RETURN_RET(buffer != nullptr, GSERROR_INVALID_OPERATING, "buffer is nullptr");
 
     uint32_t sequence = buffer->GetSeqNum();
+    BLOGE_CHECK_AND_RETURN_RET(sequence != INVALID_SEQUENCE, GSERROR_INVALID_ARGUMENTS, "invalid sequence");
     std::unique_lock<std::mutex> lock(mutex_);
     auto mapIter = bufferQueueCache_.find(sequence);
     if (mapIter != bufferQueueCache_.end()) {
@@ -1821,6 +1820,7 @@ GSError BufferQueue::AttachBuffer(sptr<SurfaceBuffer> &buffer, int32_t timeOut)
             .width = buffer->GetWidth(), .height = buffer->GetHeight(), .strideAlignment = 0x8,
             .format = buffer->GetFormat(), .usage = buffer->GetUsage(), .timeout = timeOut,
         },
+        .fence = SyncFence::InvalidFence(),
         .damages = { { .w = buffer->GetWidth(), .h = buffer->GetHeight(), } },
     };
     AttachBufferUpdateBufferInfo(buffer, true);
