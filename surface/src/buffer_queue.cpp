@@ -2201,7 +2201,6 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
     }
     SendRequestBufferNotify(waitNotifyListeners);
     if (listener && !bufferInfos.empty()) {
-        BLOGE("cleancachetest call OnCleanCacheForBufferInfoMap, name=%{public}s", name_.c_str());
         listener->OnCleanCacheForBufferInfoMap(bufferInfos);
     }
     return GSERROR_OK;
