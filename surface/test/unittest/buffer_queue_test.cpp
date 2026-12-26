@@ -87,11 +87,15 @@ public:
         cleanCacheInfoSize_ = infos.size();
         acquiredInfoCount_ = 0;
         nonAcquiredInfoCount_ = 0;
+        seqNums_.clear();
         for (const auto& info : infos) {
             if (info.isAcquired) {
                 acquiredInfoCount_++;
             } else {
                 nonAcquiredInfoCount_++;
+            }
+            if (info.buffer != nullptr) {
+                seqNums_.push_back(info.buffer->GetSeqNum());
             }
         }
     }
@@ -101,6 +105,7 @@ public:
     size_t cleanCacheInfoSize_ = 0;
     int32_t acquiredInfoCount_ = 0;
     int32_t nonAcquiredInfoCount_ = 0;
+    std::vector<uint32_t> seqNums_;
 };
 
 class CleanCacheNoNeedInfoListener : public IBufferConsumerListener {
@@ -122,6 +127,59 @@ public:
 
     uint32_t cleanCacheForBufferInfoMapCount = 0;
     std::vector<CleanCacheBufferInfo> bufferInfos;
+};
+
+class CleanCacheReentrantListener : public IBufferConsumerListener {
+public:
+    explicit CleanCacheReentrantListener(BufferQueue *bq) : bq_(bq) {}
+
+    void OnBufferAvailable() override
+    {
+    }
+
+    bool IsNeedBufferInfo() override
+    {
+        return true;
+    }
+
+    void OnCleanCacheForBufferInfoMap(std::vector<CleanCacheBufferInfo>& infos) override
+    {
+        cleanCacheInfoCallCount_++;
+        cleanCacheInfoSize_ = infos.size();
+        if (!reentered_) {
+            reentered_ = true;
+            uniqueId_ = bq_->GetUniqueId();
+            innerCleanCacheRet_ = bq_->CleanCache(false, nullptr);
+        }
+    }
+
+    BufferQueue *bq_ = nullptr;
+    bool reentered_ = false;
+    int32_t cleanCacheInfoCallCount_ = 0;
+    size_t cleanCacheInfoSize_ = 0;
+    uint64_t uniqueId_ = 0;
+    GSError innerCleanCacheRet_ = GSERROR_OK;
+};
+
+class CleanCacheConcurrentListener : public IBufferConsumerListener {
+public:
+    void OnBufferAvailable() override
+    {
+    }
+
+    bool IsNeedBufferInfo() override
+    {
+        return true;
+    }
+
+    void OnCleanCacheForBufferInfoMap(std::vector<CleanCacheBufferInfo>& infos) override
+    {
+        cleanCacheInfoCallCount_++;
+        totalInfoCount_ += infos.size();
+    }
+
+    std::atomic<int32_t> cleanCacheInfoCallCount_{0};
+    std::atomic<size_t> totalInfoCount_{0};
 };
 
 // Mock functions for DelegatorAdapter::funcMap_ override
@@ -3307,40 +3365,37 @@ HWTEST_F(BufferQueueTest, SyncProducerCache001, TestSize.Level0)
 * Rank: Important(2)
 * EnvConditions: N/A
 * CaseDescription: 1. Register listener that needs buffer info
-*                  2. Prepare acquired/non-acquired buffers
+*                  2. Prepare acquired/non-acquired buffers in cache
 *                  3. call CleanCache and check OnCleanCacheForBufferInfoMap callback
 */
 HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap001, TestSize.Level0)
 {
     bq->CleanCache(false, nullptr);
-    bq->SetQueueSize(SURFACE_MAX_QUEUE_SIZE);
 
     sptr<CleanCacheBufferInfoListener> cleanCacheListener = new CleanCacheBufferInfoListener(true);
     sptr<IBufferConsumerListener> listener = cleanCacheListener;
     ASSERT_EQ(bq->RegisterConsumerListener(listener), GSERROR_OK);
 
-    IBufferProducer::RequestBufferReturnValue retval1;
-    IBufferProducer::RequestBufferReturnValue retval2;
-    sptr<BufferExtraData> bedata1 = new OHOS::BufferExtraDataImpl;
-    sptr<BufferExtraData> bedata2 = new OHOS::BufferExtraDataImpl;
-    sptr<SyncFence> acquireFence = SyncFence::INVALID_FENCE;
-
-    ASSERT_EQ(bq->RequestBuffer(requestConfig, bedata1, retval1), GSERROR_OK);
-    ASSERT_EQ(bq->FlushBuffer(retval1.sequence, bedata1, acquireFence, flushConfig), GSERROR_OK);
-    ASSERT_EQ(bq->RequestBuffer(requestConfig, bedata2, retval2), GSERROR_OK);
-    ASSERT_EQ(bq->FlushBuffer(retval2.sequence, bedata2, acquireFence, flushConfig), GSERROR_OK);
-
-    sptr<SurfaceBuffer> acquiredBuffer = nullptr;
-    sptr<SyncFence> acquiredFence = SyncFence::INVALID_FENCE;
-    int64_t acquiredTimestamp = 0;
-    std::vector<Rect> acquiredDamages;
-    ASSERT_EQ(bq->AcquireBuffer(acquiredBuffer, acquiredFence, acquiredTimestamp, acquiredDamages), GSERROR_OK);
+    constexpr uint32_t seqFlushed = 100;
+    constexpr uint32_t seqAcquired = 101;
+    bq->bufferQueueCache_[seqFlushed].buffer = new SurfaceBufferImpl(seqFlushed);
+    bq->bufferQueueCache_[seqFlushed].state = BUFFER_STATE_FLUSHED;
+    bq->bufferQueueCache_[seqFlushed].fence = SyncFence::INVALID_FENCE;
+    bq->bufferQueueCache_[seqAcquired].buffer = new SurfaceBufferImpl(seqAcquired);
+    bq->bufferQueueCache_[seqAcquired].state = BUFFER_STATE_ACQUIRED;
+    bq->bufferQueueCache_[seqAcquired].fence = SyncFence::INVALID_FENCE;
 
     ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
-    ASSERT_NE(cleanCacheListener->cleanCacheInfoCallCount_, 1);
-    ASSERT_NE(cleanCacheListener->cleanCacheInfoSize_, 2u);
-    ASSERT_NE(cleanCacheListener->acquiredInfoCount_, 1);
-    ASSERT_NE(cleanCacheListener->nonAcquiredInfoCount_, 1);
+    ASSERT_EQ(cleanCacheListener->cleanCacheInfoCallCount_, 1);
+    ASSERT_EQ(cleanCacheListener->cleanCacheInfoSize_, 2u);
+    ASSERT_EQ(cleanCacheListener->acquiredInfoCount_, 1);
+    ASSERT_EQ(cleanCacheListener->nonAcquiredInfoCount_, 1);
+    ASSERT_EQ(cleanCacheListener->seqNums_.size(), 2u);
+    ASSERT_NE(std::find(cleanCacheListener->seqNums_.begin(), cleanCacheListener->seqNums_.end(),
+        seqFlushed), cleanCacheListener->seqNums_.end());
+    ASSERT_NE(std::find(cleanCacheListener->seqNums_.begin(), cleanCacheListener->seqNums_.end(),
+        seqAcquired), cleanCacheListener->seqNums_.end());
+    ASSERT_TRUE(bq->bufferInfoMap_.empty());
 
     sptr<IBufferConsumerListener> defaultListener = new BufferConsumerListener();
     ASSERT_EQ(bq->RegisterConsumerListener(defaultListener), GSERROR_OK);
@@ -3390,6 +3445,167 @@ HWTEST_F(BufferQueueTest, OnCleanCacheForBufferInfoMapLocked001, TestSize.Level0
     localBq.OnCleanCacheForBufferInfoMapLocked(listener);
     ASSERT_EQ(localBq.bufferInfoMap_.size(), 1u);
     ASSERT_EQ(listener->cleanCacheForBufferInfoMapCount, 0u);
+}
+
+/*
+* Function: CleanCacheBufferInfoMap003
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Register listener that needs buffer info
+*                  2. Prepare acquired/non-acquired buffers in cache
+*                  3. call CleanCache with cleanAll=true and check callback info
+*/
+HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap003, TestSize.Level0)
+{
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+
+    sptr<CleanCacheBufferInfoListener> cleanCacheListener = new CleanCacheBufferInfoListener(true);
+    sptr<IBufferConsumerListener> listener = cleanCacheListener;
+    ASSERT_EQ(bq->RegisterConsumerListener(listener), GSERROR_OK);
+
+    constexpr uint32_t seqFlushed = 100;
+    constexpr uint32_t seqAcquired = 101;
+    bq->bufferQueueCache_[seqFlushed].buffer = new SurfaceBufferImpl(seqFlushed);
+    bq->bufferQueueCache_[seqFlushed].state = BUFFER_STATE_FLUSHED;
+    bq->bufferQueueCache_[seqFlushed].fence = SyncFence::INVALID_FENCE;
+    bq->bufferQueueCache_[seqAcquired].buffer = new SurfaceBufferImpl(seqAcquired);
+    bq->bufferQueueCache_[seqAcquired].state = BUFFER_STATE_ACQUIRED;
+    bq->bufferQueueCache_[seqAcquired].fence = SyncFence::INVALID_FENCE;
+
+    ASSERT_EQ(bq->CleanCache(true, nullptr), GSERROR_OK);
+    ASSERT_EQ(cleanCacheListener->cleanCacheInfoCallCount_, 1);
+    ASSERT_EQ(cleanCacheListener->cleanCacheInfoSize_, 2u);
+    ASSERT_EQ(cleanCacheListener->acquiredInfoCount_, 1);
+    ASSERT_EQ(cleanCacheListener->nonAcquiredInfoCount_, 1);
+    ASSERT_TRUE(bq->bufferInfoMap_.empty());
+
+    sptr<IBufferConsumerListener> defaultListener = new BufferConsumerListener();
+    ASSERT_EQ(bq->RegisterConsumerListener(defaultListener), GSERROR_OK);
+}
+
+/*
+* Function: CleanCacheBufferInfoMap004
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Unregister consumer listener and prefill bufferInfoMap_
+*                  2. call CleanCache without listener
+*                  3. check bufferInfoMap_ is cleared and no crash
+*/
+HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap004, TestSize.Level0)
+{
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+    ASSERT_EQ(bq->UnregisterConsumerListener(), GSERROR_OK);
+
+    bq->bufferInfoMap_.push_back({});
+    bq->bufferInfoMap_.push_back({});
+    ASSERT_EQ(bq->bufferInfoMap_.size(), 2u);
+
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+    ASSERT_TRUE(bq->bufferInfoMap_.empty());
+
+    sptr<IBufferConsumerListener> defaultListener = new BufferConsumerListener();
+    ASSERT_EQ(bq->RegisterConsumerListener(defaultListener), GSERROR_OK);
+}
+
+/*
+* Function: CleanCacheBufferInfoMap005
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Register listener that needs buffer info and prefill bufferInfoMap_ with empty cache
+*                  2. call CleanCache
+*                  3. check stale bufferInfoMap_ is cleared and callback is not called
+*/
+HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap005, TestSize.Level0)
+{
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+
+    sptr<CleanCacheBufferInfoListener> cleanCacheListener = new CleanCacheBufferInfoListener(true);
+    sptr<IBufferConsumerListener> listener = cleanCacheListener;
+    ASSERT_EQ(bq->RegisterConsumerListener(listener), GSERROR_OK);
+
+    bq->bufferInfoMap_.push_back({});
+    ASSERT_EQ(bq->bufferInfoMap_.size(), 1u);
+
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+    ASSERT_TRUE(bq->bufferInfoMap_.empty());
+    ASSERT_EQ(cleanCacheListener->cleanCacheInfoCallCount_, 0);
+
+    sptr<IBufferConsumerListener> defaultListener = new BufferConsumerListener();
+    ASSERT_EQ(bq->RegisterConsumerListener(defaultListener), GSERROR_OK);
+}
+
+/*
+* Function: CleanCacheBufferInfoMap006
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Register listener that reenters BufferQueue in OnCleanCacheForBufferInfoMap
+*                  2. Prepare one flushed buffer in cache and call CleanCache
+*                  3. check callback is invoked once outside the lock without deadlock
+*/
+HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap006, TestSize.Level0)
+{
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+
+    sptr<CleanCacheReentrantListener> reentrantListener = new CleanCacheReentrantListener(bq.GetRefPtr());
+    sptr<IBufferConsumerListener> listener = reentrantListener;
+    ASSERT_EQ(bq->RegisterConsumerListener(listener), GSERROR_OK);
+
+    constexpr uint32_t seqFlushed = 100;
+    bq->bufferQueueCache_[seqFlushed].buffer = new SurfaceBufferImpl(seqFlushed);
+    bq->bufferQueueCache_[seqFlushed].state = BUFFER_STATE_FLUSHED;
+    bq->bufferQueueCache_[seqFlushed].fence = SyncFence::INVALID_FENCE;
+
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+    ASSERT_EQ(reentrantListener->cleanCacheInfoCallCount_, 1);
+    ASSERT_EQ(reentrantListener->cleanCacheInfoSize_, 1u);
+    ASSERT_EQ(reentrantListener->innerCleanCacheRet_, GSERROR_OK);
+    ASSERT_EQ(reentrantListener->uniqueId_, bq->GetUniqueId());
+    ASSERT_TRUE(bq->bufferInfoMap_.empty());
+
+    sptr<IBufferConsumerListener> defaultListener = new BufferConsumerListener();
+    ASSERT_EQ(bq->RegisterConsumerListener(defaultListener), GSERROR_OK);
+}
+
+/*
+* Function: CleanCacheBufferInfoMap007
+* Type: Function
+* Rank: Important(2)
+* EnvConditions: N/A
+* CaseDescription: 1. Register listener that needs buffer info and prepare three flushed buffers in cache
+*                  2. call CleanCache concurrently from two threads
+*                  3. check buffer infos are delivered exactly once in total
+*/
+HWTEST_F(BufferQueueTest, CleanCacheBufferInfoMap007, TestSize.Level0)
+{
+    ASSERT_EQ(bq->CleanCache(false, nullptr), GSERROR_OK);
+
+    sptr<CleanCacheConcurrentListener> concurrentListener = new CleanCacheConcurrentListener();
+    sptr<IBufferConsumerListener> listener = concurrentListener;
+    ASSERT_EQ(bq->RegisterConsumerListener(listener), GSERROR_OK);
+
+    constexpr uint32_t bufferCount = 3;
+    for (uint32_t i = 0; i < bufferCount; i++) {
+        uint32_t seq = 100 + i;
+        bq->bufferQueueCache_[seq].buffer = new SurfaceBufferImpl(seq);
+        bq->bufferQueueCache_[seq].state = BUFFER_STATE_FLUSHED;
+        bq->bufferQueueCache_[seq].fence = SyncFence::INVALID_FENCE;
+    }
+
+    std::thread thread1([]() { bq->CleanCache(false, nullptr); });
+    std::thread thread2([]() { bq->CleanCache(false, nullptr); });
+    thread1.join();
+    thread2.join();
+
+    ASSERT_EQ(concurrentListener->cleanCacheInfoCallCount_.load(), 1);
+    ASSERT_EQ(concurrentListener->totalInfoCount_.load(), bufferCount);
+    ASSERT_TRUE(bq->bufferInfoMap_.empty());
+
+    sptr<IBufferConsumerListener> defaultListener = new BufferConsumerListener();
+    ASSERT_EQ(bq->RegisterConsumerListener(defaultListener), GSERROR_OK);
 }
 
 /*

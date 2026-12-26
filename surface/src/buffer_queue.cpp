@@ -2188,20 +2188,20 @@ GSError BufferQueue::CleanCache(bool cleanAll, uint32_t *bufSeqNum)
         }
     }
     std::vector<std::shared_ptr<WaitNotifyEntry>> waitNotifyListeners;
+    std::vector<CleanCacheBufferInfo> bufferInfos;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!cleanAll && bufSeqNum != nullptr) {
             MarkBufferReclaimableByIdLocked(*bufSeqNum);
         }
-        ClearLocked(lock);
+        ClearLocked(lock, listener);
         waitNotifyListeners = PrepareWaitNotifyLocked();
         waitReqCon_.notify_all();
+        bufferInfos.swap(bufferInfoMap_);
     }
     SendRequestBufferNotify(waitNotifyListeners);
-    if (listener && !bufferInfoMap_.empty()) {
-        BLOGE("cleancachetest call OnCleanCacheForBufferInfoMap, name=%{public}s", name_.c_str());
-        listener->OnCleanCacheForBufferInfoMap(bufferInfoMap_);
-        bufferInfoMap_.clear();
+    if (listener && !bufferInfos.empty()) {
+        listener->OnCleanCacheForBufferInfoMap(bufferInfos);
     }
     return GSERROR_OK;
 }
